@@ -108,15 +108,23 @@ def set_status(data, item_id, status):
     return item
 
 
+def _update_item(data, item, **fields):
+    updated = dict(item, **fields)
+    _check_item(_find(data["courses"], item["course"], "course"), updated)
+    _check_unique_item(data["items"], updated)
+    item.update(fields)
+    return item
+
+
 def set_due(data, item_id, due):
     item = get_item(data, item_id)
     if item["kind"] != "assignment":
         raise ValueError("Only assignments have a deadline")
-    updated = dict(item, due=due)
-    _check_item(_find(data["courses"], item["course"], "course"), updated)
-    _check_unique_item(data["items"], updated)
-    item["due"] = due
-    return item
+    return _update_item(data, item, due=due)
+
+
+def set_file(data, item_id, path):
+    return _update_item(data, get_item(data, item_id), path=path)
 
 
 def _link_key(link):

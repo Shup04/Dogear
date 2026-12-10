@@ -91,7 +91,6 @@ def _save(fd, data):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp, CATALOG, src_dir_fd=fd, dst_dir_fd=fd)
-        os.fsync(fd)
     finally:
         with suppress(FileNotFoundError):
             os.unlink(temp, dir_fd=fd)
@@ -105,6 +104,7 @@ def init_workspace(root: Path) -> None:
             data = _load(fd)
         except FileNotFoundError:
             _save(fd, {"version": 1, "courses": [], "items": [], "links": []})
+            os.fsync(fd)
         else:
             for course in data["courses"]:
                 ensure_course_dirs(root, course)
@@ -117,12 +117,15 @@ def read_catalog(root: Path) -> dict:
 
 @contextmanager
 def edit_catalog(root: Path):
-    """Serialize updates on the directory inode, which survives catalog replacement."""
+    """Keep new files and their catalog entries under the same workspace lock."""
     with _workspace(root) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX)
         data = _load(fd)
-        yield data
-        _save(fd, data)
+        with ExitStack() as imports:
+            yield data, imports
+            _save(fd, data)
+        # The catalog now points at the imports. Keep both if the flush fails.
+        os.fsync(fd)
 
 
 def _relative_parts(path):

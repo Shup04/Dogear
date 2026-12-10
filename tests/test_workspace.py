@@ -21,7 +21,7 @@ class WorkspaceTests(unittest.TestCase):
             read_catalog(self.root)
         self.assertFalse(self.root.exists())
         init_workspace(self.root)
-        with edit_catalog(self.root) as data:
+        with edit_catalog(self.root) as (data, _):
             course = add_course(data, "Winter 2027", "PHYS 101")
         init_workspace(self.root)
         self.assertEqual(read_catalog(self.root)["courses"], [course])
@@ -33,7 +33,7 @@ class WorkspaceTests(unittest.TestCase):
         init_workspace(self.root)
 
         def add(index):
-            with edit_catalog(self.root) as data:
+            with edit_catalog(self.root) as (data, _):
                 add_course(data, "Winter 2027", f"C{index}")
 
         with ThreadPoolExecutor(max_workers=4) as workers:
@@ -41,11 +41,11 @@ class WorkspaceTests(unittest.TestCase):
         before = (self.root / CATALOG).read_bytes()
         self.assertEqual(len(read_catalog(self.root)["courses"]), 8)
         with self.assertRaises(RuntimeError):
-            with edit_catalog(self.root) as data:
+            with edit_catalog(self.root) as (data, _):
                 data["courses"].clear()
                 raise RuntimeError("cancel")
         with self.assertRaises(ValueError):
-            with edit_catalog(self.root) as data:
+            with edit_catalog(self.root) as (data, _):
                 data["version"] = 2
         self.assertEqual((self.root / CATALOG).read_bytes(), before)
 

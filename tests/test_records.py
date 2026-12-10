@@ -99,6 +99,20 @@ class RecordsTests(unittest.TestCase):
                 records.set_due(self.data, assignment["id"], invalid)
             self.assertEqual(assignment["due"], due)
 
+    def test_attach_working_file_preserves_context_and_rejects_conflicts(self):
+        assignment = self.item(due="2027-01-31T23:59-08:00")
+        note = self.item("note", "Lecture")
+        link = records.add_link(self.data, assignment["id"], note["id"])
+        root = self.course["path"]
+        draft = f"{root}/Work/lab.md"
+        other = self.item(title="Report", path=f"{root}/Work/report.md")
+        before = assignment.copy()
+        records.set_file(self.data, assignment["id"], draft)
+        for invalid in (f"{root}/Resources/lab.md", other["path"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                records.set_file(self.data, assignment["id"], invalid)
+        self.assertEqual(records.get_item(self.data, link["source"]), dict(before, path=draft))
+
     def test_dangling_and_duplicate_persisted_ids_are_rejected(self):
         assignment, note = self.item(), self.item("note", "Review")
         records.add_link(self.data, assignment["id"], note["id"])

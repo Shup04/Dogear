@@ -1,0 +1,160 @@
+"""Command-line interface for the local workspace."""
+
+import argparse
+from datetime import datetime
+from html import escape
+import json
+import os
+from pathlib import Path
+import sys
+
+from . import records
+from .agenda import agenda, waybar
+from .imports import import_file
+from .views import describe, item_context, select_course, select_item
+from .workspace import edit_catalog, ensure_course_dirs, init_workspace, read_catalog
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="dogear", description="A local school planner.")
+    cli.add_argument("--workspace", type=Path, default=os.environ.get("DOGEAR_WORKSPACE", "~/Documents/Dogear"),
+                     help="school directory (default: DOGEAR_WORKSPACE or ~/Documents/Dogear)")
+    commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("init", help="create or reopen your private workspace")
+    course = commands.add_parser("course", help="add a course and create its folders")
+    course.add_argument("term")
+    course.add_argument("code")
+
+    add = commands.add_parser("add", help="add an assignment, resource or note")
+    add.add_argument("course", help="course code, term/code, or ID")
+    add.add_argument("kind", choices=records.FOLDERS)
+    add.add_argument("title")
+    add.add_argument("--file", type=Path, help="file to import or register in its course folder")
+    add.add_argument("--due", help="assignment deadline with UTC offset, e.g. 2027-01-15T17:00-08:00")
+    attach = commands.add_parser("attach", help="set the working file or source for an existing item")
+    attach.add_argument("item", help="item title or ID")
+    attach.add_argument("file", type=Path)
+
+    for name, help_text in (("link", "reference another item"), ("unlink", "remove a reference")):
+        link = commands.add_parser(name, help=help_text)
+        link.add_argument("source", help="item title or ID")
+        link.add_argument("target", help="item being referenced")
+        link.add_argument("--at", metavar="LOCATION", help="page, slide, time or heading within the target")
+
+    status = commands.add_parser("status", help="update personal progress on an assignment")
+    status.add_argument("item")
+    status.add_argument("value", choices=records.STATUSES)
+    due = commands.add_parser("due", help="change a deadline or clear it")
+    due.add_argument("item")
+    due.add_argument("value", help="date and time with UTC offset, or 'clear'")
+
+    listing = commands.add_parser("list", help="list courses and items with their IDs")
+    listing.add_argument("--course", help="limit to one course")
+    show = commands.add_parser("show", help="show an item, its sources and backlinks")
+    show.add_argument("item", help="item title or ID")
+    deadlines = commands.add_parser("agenda", help="list upcoming and overdue open assignments")
+    for command in (listing, show, deadlines):
+        command.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    commands.add_parser("waybar", help="print the agenda as one Waybar JSON record")
+    commands.add_parser("graph", help="export the course, item and reference graph as JSON")
+    return cli
+
+
+def emit(value):
+    print(json.dumps(value, ensure_ascii=False))
+
+
+def list_items(data, args):
+    courses = [select_course(data, args.course)] if args.course else data["courses"]
+    course_ids = {course["id"] for course in courses}
+    items = [item for item in data["items"] if item["course"] in course_ids]
+    if args.json:
+        emit({"courses": courses, "items": items})
+        return
+    if not courses:
+        print("No courses yet. Use 'course TERM CODE' to add one.")
+    for course in courses:
+        print(f"{course['path']}  [{course['id']}]")
+        for item in items:
+            if item["course"] == course["id"]:
+                print(f"  {item['kind']} · {item['title']}  [{item['id']}]")
+
+
+def display(data, args):
+    if args.command == "list":
+        list_items(data, args)
+    elif args.command == "show":
+        context = item_context(data, select_item(data, args.item))
+        if args.json:
+            emit(context)
+        else:
+            print(describe(context))
+    elif args.command == "waybar":
+        emit(waybar(data))
+    elif args.command == "graph":
+        emit(data)
+    else:
+        rows = agenda(data)
+        if args.json:
+            emit(rows)
+        elif not rows:
+            print("No open assignments with a due date.")
+        else:
+            for row in rows:
+                local_due = datetime.fromisoformat(row["due"]).astimezone()
+                print(f"{local_due:%Y-%m-%d %H:%M %Z} · {row['course']} · {row['title']}")
+
+
+def import_path(root, course, kind, file, imports):
+    if file is None:
+        return None
+    ensure_course_dirs(root, course)
+    return imports.enter_context(import_file(root, course, kind, file))
+
+
+def update(root, args):
+    with edit_catalog(root) as (data, imports):
+        if args.command == "course":
+            course = records.add_course(data, args.term, args.code)
+            ensure_course_dirs(root, course)
+            return course["id"]
+        if args.command == "add":
+            course = select_course(data, args.course)
+            path = import_path(root, course, args.kind, args.file, imports)
+            return records.add_item(data, course["id"], args.kind, args.title, path, args.due)["id"]
+        if args.command in ("link", "unlink"):
+            source = select_item(data, args.source)
+            target = select_item(data, args.target)
+            change = records.add_link if args.command == "link" else records.remove_link
+            change(data, source["id"], target["id"], args.at)
+            return f"{source['title']} → {target['title']} ({args.command})"
+        item = select_item(data, args.item)
+        if args.command == "attach":
+            course = select_course(data, item["course"])
+            path = import_path(root, course, item["kind"], args.file, imports)
+            records.set_file(data, item["id"], path)
+        elif args.command == "status":
+            records.set_status(data, item["id"], args.value)
+        else:
+            records.set_due(data, item["id"], None if args.value == "clear" else args.value)
+        return item["id"]
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    root = args.workspace.expanduser()
+    try:
+        if args.command == "init":
+            init_workspace(root)
+            print(f"Workspace ready at {root.absolute()}")
+        elif args.command in ("list", "show", "agenda", "waybar", "graph"):
+            display(read_catalog(root), args)
+        else:
+            print(update(root, args))
+    except (ValueError, OSError) as error:
+        if args.command == "waybar":
+            emit({"text": "Dogear !", "tooltip": escape(f"Cannot read the workspace: {error}"), "class": "error"})
+            return 0
+        print(f"dogear: {error}", file=sys.stderr)
+        return 1
+    return 0
