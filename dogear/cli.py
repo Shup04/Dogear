@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-from . import records
+from . import moodle, records
 from .agenda import agenda, waybar
 from .imports import import_file
 from .views import describe, item_context, select_course, select_item
@@ -20,6 +20,7 @@ def parser():
     cli.add_argument("--workspace", type=Path, default=os.environ.get("DOGEAR_WORKSPACE", "~/Documents/Dogear"),
                      help="school directory (default: DOGEAR_WORKSPACE or ~/Documents/Dogear)")
     commands = cli.add_subparsers(dest="command", required=True)
+    moodle.commands(commands)
     commands.add_parser("init", help="create or reopen your private workspace")
     course = commands.add_parser("course", help="add a course and create its folders")
     course.add_argument("term")
@@ -55,7 +56,9 @@ def parser():
     deadlines = commands.add_parser("agenda", help="list upcoming and overdue open assignments")
     for command in (listing, show, deadlines):
         command.add_argument("--json", action="store_true", help="print machine-readable JSON")
-    commands.add_parser("waybar", help="print the agenda as one Waybar JSON record")
+    bar = commands.add_parser("waybar", help="print the agenda as one Waybar JSON record")
+    for command in (deadlines, bar):
+        command.add_argument("--upcoming", action="store_true", help="hide past deadlines")
     commands.add_parser("graph", help="export the course, item and reference graph as JSON")
     return cli
 
@@ -90,15 +93,15 @@ def display(data, args):
         else:
             print(describe(context))
     elif args.command == "waybar":
-        emit(waybar(data))
+        emit(waybar(data, upcoming=args.upcoming))
     elif args.command == "graph":
         emit(data)
     else:
-        rows = agenda(data)
+        rows = agenda(data, from_time=datetime.now().astimezone() if args.upcoming else None)
         if args.json:
             emit(rows)
         elif not rows:
-            print("No open assignments with a due date.")
+            print("No upcoming deadlines." if args.upcoming else "No open assignments with a due date.")
         else:
             for row in rows:
                 local_due = datetime.fromisoformat(row["due"]).astimezone()
@@ -144,7 +147,9 @@ def main(argv=None):
     args = parser().parse_args(argv)
     root = args.workspace.expanduser()
     try:
-        if args.command == "init":
+        if args.command == "moodle":
+            moodle.run(root, args)
+        elif args.command == "init":
             init_workspace(root)
             print(f"Workspace ready at {root.absolute()}")
         elif args.command in ("list", "show", "agenda", "waybar", "graph"):

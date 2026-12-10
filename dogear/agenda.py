@@ -4,34 +4,43 @@ from datetime import datetime, timezone
 from html import escape
 
 
-def agenda(data: dict) -> list[dict]:
+def agenda(data: dict, *, from_time: datetime | None = None) -> list[dict]:
     """Return dated, open assignments in deadline order, preserving source offsets."""
-    course_codes = {course["id"]: course["code"] for course in data["courses"]}
-    rows = [
-        {
+    courses = {course["id"]: course for course in data["courses"]}
+    rows = []
+    for item in data["items"]:
+        if item["kind"] != "assignment" or item["status"] != "open" or not item["due"]:
+            continue
+        if from_time is not None and datetime.fromisoformat(item["due"]) < from_time:
+            continue
+        course = courses[item["course"]]
+        source = item.get("moodle")
+        if source and (source["details"].get("submitted") is True or not course["moodle"]["enrolled"]):
+            continue
+        row = {
             "id": item["id"],
             "title": item["title"],
-            "course": course_codes[item["course"]],
+            "course": course["code"],
             "due": item["due"],
             "status": item["status"],
         }
-        for item in data["items"]
-        if item["kind"] == "assignment" and item["status"] == "open" and item["due"]
-    ]
+        if source and source["last_seen"] != course["moodle"]["last_seen"]:
+            row["last_seen"] = source["last_seen"]
+        rows.append(row)
     return sorted(rows, key=lambda row: datetime.fromisoformat(row["due"]))
 
 
-def waybar(data: dict, now: datetime | None = None) -> dict:
+def waybar(data: dict, now: datetime | None = None, *, upcoming=False) -> dict:
     """Render the first open deadline and a tooltip with the next five in local time."""
-    rows = agenda(data)
+    current = (now or datetime.now(timezone.utc)).astimezone()
+    rows = agenda(data, from_time=current if upcoming else None)
     if not rows:
         return {
             "text": "Dogear",
-            "tooltip": "No open assignments with a due date.",
+            "tooltip": "No upcoming deadlines." if upcoming else "No open assignments with a due date.",
             "class": "empty",
         }
 
-    current = (now or datetime.now(timezone.utc)).astimezone()
     first = rows[0]
     due = datetime.fromisoformat(first["due"]).astimezone()
     days_ahead = (due.date() - current.date()).days
@@ -47,7 +56,8 @@ def waybar(data: dict, now: datetime | None = None) -> dict:
     tooltip = []
     for row in rows[:5]:
         local_due = datetime.fromisoformat(row["due"]).astimezone()
-        tooltip.append(f"{local_due:%Y-%m-%d %H:%M %Z} · {row['course']} · {row['title']}")
+        stale = f" (last seen {row['last_seen'][:10]})" if "last_seen" in row else ""
+        tooltip.append(f"{local_due:%Y-%m-%d %H:%M %Z} · {row['course']} · {row['title']}{stale}")
     if len(rows) > 5:
         tooltip.append(f"+{len(rows) - 5} more")
 

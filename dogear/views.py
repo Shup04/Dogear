@@ -48,6 +48,21 @@ def describe(context):
     if item["path"]:
         lines.append(item["path"])
 
+    if "moodle" in item:
+        source = item["moodle"]
+        lines.append(f"Last seen in Moodle: {source['last_seen']}")
+        if source.get("url"):
+            lines.append(source["url"])
+        if source.get("due") and item["due"] != source["due"]:
+            lines.append(f"Moodle deadline: {source['due']}")
+        for field, label in (("due_text", "Published due date"), ("closes_text", "Closes"),
+                             ("submission_status", "Moodle submission"), ("grade", "Grade"),
+                             ("feedback", "Feedback"), ("instructions", "Instructions")):
+            value = source["details"].get(field)
+            if isinstance(value, (str, int, float)) and value != "":
+                text = "".join(char for char in str(value) if char.isprintable() or char == "\n")
+                lines.append(f"{label}: {text}")
+
     for heading, key in (("References", "references"), ("Referenced by", "referenced_by")):
         entries = context[key]
         if entries:
