@@ -72,6 +72,8 @@ def _check_item(course, item):
 def _item_key(item):
     if item["path"] is not None:
         return ("file", item["path"].casefold())
+    if "moodle" in item:
+        return ("moodle", item["course"], item["moodle"]["key"])
     return ("unfiled", item["course"], item["kind"], item["title"], item["due"])
 
 
@@ -81,7 +83,7 @@ def _check_unique_item(items, item):
         raise ValueError("An item with this file or the same unfiled details already exists")
 
 
-def add_item(data, course_id, kind, title, path=None, due=None):
+def add_item(data, course_id, kind, title, path=None, due=None, *, moodle_key=None):
     course = _find(data["courses"], course_id, "course")
     item = {
         "id": uuid4().hex,
@@ -92,6 +94,8 @@ def add_item(data, course_id, kind, title, path=None, due=None):
         "due": due,
         "status": "open" if kind == "assignment" else None,
     }
+    if moodle_key is not None:
+        item["moodle"] = {"key": _text(moodle_key, "Moodle item key"), "details": {}}
     _check_item(course, item)
     _check_unique_item(data["items"], item)
     data["items"].append(item)
@@ -177,6 +181,28 @@ def _unique(seen, value, label):
     seen.add(value)
 
 
+def _source_metadata(row, required):
+    metadata = row["moodle"]
+    if not isinstance(metadata, dict):
+        raise ValueError("Invalid Moodle metadata in the workspace")
+    for key, expected in required.items():
+        if type(metadata.get(key)) is not expected:
+            raise ValueError(f"Invalid Moodle metadata field {key!r}")
+    for key in ("last_sync", "last_seen", "due"):
+        if metadata.get(key) is not None:
+            stamp = datetime.fromisoformat(_text(metadata[key], key))
+            if stamp.tzinfo is None:
+                raise ValueError(f"Moodle {key} must include a UTC offset")
+    for warning in metadata.get("warnings", []):
+        _text(warning, "Moodle warning")
+    return metadata
+
+
+def _check_report_rows(rows, label):
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError(f"Moodle {label} must contain a list of records")
+
+
 def validate_catalog(data):
     """Check persisted records before using their paths or following their links."""
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
@@ -185,22 +211,49 @@ def validate_catalog(data):
     ids = set()
     courses = {}
     paths = set()
+    moodle_courses = set()
+    if "moodle" in data:
+        account = _source_metadata(data, {"site": str, "user_id": int, "last_sync": str, "warnings": list})
+        _text(account.get("mode", "unknown"), "Moodle connection mode")
+        if account["user_id"] <= 0 or not account["site"].startswith("https://"):
+            raise ValueError("Moodle sync requires an account ID and HTTPS site")
     for course in _rows(data, "courses", {"id", "term", "code", "path"}):
         _unique(ids, _text(course["id"], "Course ID"), "ID")
         path = _course_path(course["term"], course["code"])
         if course["path"] != path:
             raise ValueError("Course path must match its term and code")
         _unique(paths, path.casefold(), "course path")
+        if "moodle" in course:
+            info = _source_metadata(course, {"id": int, "name": str, "shortname": str, "enrolled": bool, "last_seen": str,
+                                             "reports": dict, "reports_at": dict, "warnings": list})
+            if "moodle" not in data:
+                raise ValueError("Moodle courses require a workspace account")
+            _unique(moodle_courses, info["id"], "Moodle course")
+            for name, report in info["reports"].items():
+                if name in ("grades", "sections", "announcements", "calendar_upcoming", "calendar_past"):
+                    _check_report_rows(report, name)
+                if name in ("grade_overview", "enrollment") and not isinstance(report, dict):
+                    raise ValueError(f"Invalid Moodle {name} report")
         courses[course["id"]] = course
 
     item_ids = set()
     item_keys = set()
+    moodle_keys = set()
     for item in _rows(data, "items", {"id", "course", "kind", "title", "path", "due", "status"}):
         _unique(ids, _text(item["id"], "Item ID"), "ID")
         course_id = _text(item["course"], "Course ID")
         if course_id not in courses:
             raise ValueError("Item belongs to an unknown course")
         _check_item(courses[course_id], item)
+        if "moodle" in item:
+            source = _source_metadata(item, {"key": str, "details": dict, "last_seen": str})
+            if "moodle" not in courses[course_id]:
+                raise ValueError("Moodle activity belongs to an unlinked course")
+            _unique(moodle_keys, (course_id, _text(source.get("key"), "Moodle item key")), "Moodle item")
+            if source.get("url") is not None:
+                _text(source["url"], "Moodle activity URL")
+            if "files" in source["details"]:
+                _check_report_rows(source["details"]["files"], "files")
         _unique(item_keys, _item_key(item), "item")
         item_ids.add(item["id"])
 
