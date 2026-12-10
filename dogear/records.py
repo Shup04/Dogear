@@ -1,0 +1,201 @@
+"""Course records and directed references in a Dogear workspace catalog."""
+
+from datetime import datetime
+from uuid import uuid4
+
+
+FOLDERS = {"assignment": "Work", "resource": "Resources", "note": "Notes"}
+STATUSES = ("open", "done")
+
+
+def _text(value, field):
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ValueError(f"{field} must be nonempty, single-line text")
+    return value
+
+
+def _path_part(value):
+    _text(value, "Path component")
+    if value.startswith(".") or "/" in value or "\\" in value or value != value.strip():
+        raise ValueError(f"Unsafe path component: {value!r}")
+    return value
+
+
+def _course_path(term, code):
+    return f"{_path_part(term)}/{_path_part(code)}"
+
+
+def _find(rows, key, label):
+    matches = [row for row in rows if row["id"] == key]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one {label} with ID {key!r}, found {len(matches)}")
+    return matches[0]
+
+
+def get_item(data, item_id):
+    return _find(data["items"], item_id, "item")
+
+
+def add_course(data, term, code):
+    path = _course_path(term, code)
+    if any(course["path"].casefold() == path.casefold() for course in data["courses"]):
+        raise ValueError(f"Course already exists: {path}")
+    course = {"id": uuid4().hex, "term": term, "code": code, "path": path}
+    data["courses"].append(course)
+    return course
+
+
+def _check_item(course, item):
+    kind = _text(item["kind"], "Kind")
+    if kind not in FOLDERS:
+        raise ValueError(f"Unknown item kind: {kind!r}")
+    _text(item["title"], "Title")
+    path = item["path"]
+    if path is not None:
+        root = f"{course['path']}/{FOLDERS[kind]}/"
+        if not _text(path, "Path").startswith(root):
+            raise ValueError(f"File path must be relative to the workspace and inside {root}")
+        for part in path.removeprefix(root).split("/"):
+            _path_part(part)
+    if kind != "assignment":
+        if item["due"] is not None or item["status"] is not None:
+            raise ValueError("Only assignments have a deadline or work status")
+        return
+    if item["status"] not in STATUSES:
+        raise ValueError("Work status must be open or done")
+    if item["due"] is not None:
+        due = datetime.fromisoformat(_text(item["due"], "Deadline"))
+        if due.tzinfo is None:
+            raise ValueError("Deadline must include a UTC offset, for example 2027-01-15T17:00-08:00")
+
+
+def _item_key(item):
+    if item["path"] is not None:
+        return ("file", item["path"].casefold())
+    return ("unfiled", item["course"], item["kind"], item["title"], item["due"])
+
+
+def _check_unique_item(items, item):
+    key = _item_key(item)
+    if any(other["id"] != item["id"] and _item_key(other) == key for other in items):
+        raise ValueError("An item with this file or the same unfiled details already exists")
+
+
+def add_item(data, course_id, kind, title, path=None, due=None):
+    course = _find(data["courses"], course_id, "course")
+    item = {
+        "id": uuid4().hex,
+        "course": course_id,
+        "kind": kind,
+        "title": title,
+        "path": path,
+        "due": due,
+        "status": "open" if kind == "assignment" else None,
+    }
+    _check_item(course, item)
+    _check_unique_item(data["items"], item)
+    data["items"].append(item)
+    return item
+
+
+def set_status(data, item_id, status):
+    item = get_item(data, item_id)
+    if item["kind"] != "assignment":
+        raise ValueError("Only assignments have a work status")
+    if status not in STATUSES:
+        raise ValueError("Work status must be open or done")
+    item["status"] = status
+    return item
+
+
+def set_due(data, item_id, due):
+    item = get_item(data, item_id)
+    if item["kind"] != "assignment":
+        raise ValueError("Only assignments have a deadline")
+    updated = dict(item, due=due)
+    _check_item(_find(data["courses"], item["course"], "course"), updated)
+    _check_unique_item(data["items"], updated)
+    item["due"] = due
+    return item
+
+
+def _link_key(link):
+    return (link["source"], link["target"], link["locator"])
+
+
+def _check_link(link, item_ids):
+    source = _text(link["source"], "Source ID")
+    target = _text(link["target"], "Target ID")
+    if source not in item_ids or target not in item_ids:
+        raise ValueError("Both ends of a link must be existing items")
+    if source == target:
+        raise ValueError("An item cannot link to itself")
+    if link["locator"] is not None:
+        _text(link["locator"], "Locator")
+    return _link_key(link)
+
+
+def add_link(data, from_id, to_id, locator=None):
+    """Link to an item or to a location within it, e.g. 'slides 4–8'."""
+    link = {"source": from_id, "target": to_id, "locator": locator}
+    key = _check_link(link, {item["id"] for item in data["items"]})
+    if any(_link_key(other) == key for other in data["links"]):
+        raise ValueError("Link already exists")
+    data["links"].append(link)
+    return link
+
+
+def remove_link(data, from_id, to_id, locator=None):
+    key = (from_id, to_id, locator)
+    for index, link in enumerate(data["links"]):
+        if _link_key(link) == key:
+            return data["links"].pop(index)
+    raise ValueError("No link matches this source, target and locator")
+
+
+def _rows(data, name, fields):
+    rows = data.get(name)
+    if not isinstance(rows, list):
+        raise ValueError(f"Catalog requires a list of {name}")
+    for row in rows:
+        if not isinstance(row, dict) or not fields <= row.keys():
+            raise ValueError(f"Missing required fields in catalog {name}")
+    return rows
+
+
+def _unique(seen, value, label):
+    if value in seen:
+        raise ValueError(f"Duplicate {label} in catalog")
+    seen.add(value)
+
+
+def validate_catalog(data):
+    """Check persisted records before using their paths or following their links."""
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise ValueError("Unsupported catalog version (expected 1)")
+
+    ids = set()
+    courses = {}
+    paths = set()
+    for course in _rows(data, "courses", {"id", "term", "code", "path"}):
+        _unique(ids, _text(course["id"], "Course ID"), "ID")
+        path = _course_path(course["term"], course["code"])
+        if course["path"] != path:
+            raise ValueError("Course path must match its term and code")
+        _unique(paths, path.casefold(), "course path")
+        courses[course["id"]] = course
+
+    item_ids = set()
+    item_keys = set()
+    for item in _rows(data, "items", {"id", "course", "kind", "title", "path", "due", "status"}):
+        _unique(ids, _text(item["id"], "Item ID"), "ID")
+        course_id = _text(item["course"], "Course ID")
+        if course_id not in courses:
+            raise ValueError("Item belongs to an unknown course")
+        _check_item(courses[course_id], item)
+        _unique(item_keys, _item_key(item), "item")
+        item_ids.add(item["id"])
+
+    links = set()
+    for link in _rows(data, "links", {"source", "target", "locator"}):
+        _unique(links, _check_link(link, item_ids), "link")
