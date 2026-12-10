@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dogear-school"
+version = "0.1.0"
+description = "A local school planner for Linux with linked course materials."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {file = "LICENSE"}
+
+[tool.setuptools]
+packages = ["dogear"]
