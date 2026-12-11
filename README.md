@@ -112,9 +112,9 @@ The agenda shows open assignments with deadlines, in local time. Use `due ITEM c
 
 ## Desktop agenda
 
-The calendar widget reads the local workspace once per minute. Hover for deadlines or click for a seven-day agenda. Each assignment can open in Moodle or in its local folder. On a quiet week the panel also shows the next known deadline. The footer shows the last Moodle sync and opens the archive. Press Escape to close the panel.
+The calendar widget reads the local workspace once per minute. Hover for deadlines or click for a seven-day agenda. Each assignment can open in Moodle or in its local folder. On a quiet week the panel also shows the next known deadline. You can open the archive and see when Moodle last synced. Press Escape to close the panel.
 
-Run `python3 -m dogear panel` from the checkout to try the window. It uses GTK 4.10+ and PyGObject. For the desktop integrations, link the launcher once from this checkout. It uses the system Python.
+For the desktop integrations, link the launcher once from this checkout. It uses the system Python.
 
 ```sh
 mkdir -p ~/.local/bin
@@ -123,7 +123,9 @@ ln -s "$PWD/integrations/dogear-desktop" ~/.local/bin/dogear-desktop
 
 ### Noctalia 5.5
 
-Install the local plugin, then add the **Dogear** agenda widget to a group in Noctalia’s bar settings. Each monitor shares the same agenda reader. [Noctalia bar widgets](https://docs.noctalia.dev/noctalia/v5.5.0/bar/widgets/)
+Click the calendar icon to unfold the agenda directly below the widget on a top bar. Click it again, click outside, or press Escape to dismiss it. Noctalia draws the panel using the current shell theme. Each monitor shares the same agenda reader. [Noctalia panel behavior](https://docs.noctalia.dev/noctalia/v5.5.0/plugins/development/declarative-ui/)
+
+Install the local plugin, then add the **Dogear** agenda widget to a group in Noctalia’s bar settings.
 
 ```sh
 mkdir -p ~/.local/share/noctalia/plugins/dogear-agenda ~/.config/noctalia
@@ -148,7 +150,7 @@ Add `custom/dogear` to a module list and include this definition in your configu
 }
 ```
 
-The weekly widget flags a confirmed Moodle sign-in failure while keeping saved deadlines available in the panel. The original `waybar` and `waybar --upcoming` commands are also available.
+The Waybar click command opens the standalone GTK agenda (GTK 4.10+ and PyGObject). Run `python3 -m dogear panel` from the checkout to open it directly. Both bars flag a confirmed Moodle sign-in failure while keeping saved deadlines available. The original `waybar` and `waybar --upcoming` commands are also available.
 
 ## Data and integrations
 

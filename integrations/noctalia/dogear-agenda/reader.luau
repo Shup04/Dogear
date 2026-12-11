@@ -1,4 +1,4 @@
-local command = {noctalia.expandPath("~/.local/bin/dogear-desktop"), "widget"}
+local command = {noctalia.expandPath("~/.local/bin/dogear-desktop"), "widget", "--panel-data"}
 local unavailable = {
     text = "Dogear unavailable",
     tooltip = "Couldn't read the local agenda. Click to open Dogear.",

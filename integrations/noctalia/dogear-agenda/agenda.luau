@@ -12,7 +12,3 @@ end
 barWidget.setGlyph("calendar-week")
 noctalia.state.watch("brief", render)
 render(noctalia.state.get("brief"))
-
-function onClick()
-    noctalia.runAsync({noctalia.expandPath("~/.local/bin/dogear-desktop"), "panel"})
-end

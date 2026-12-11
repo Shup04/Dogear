@@ -1,8 +1,8 @@
 id = "dogear/agenda"
 name = "Dogear"
 description = "Upcoming assignment deadlines from your local Dogear workspace."
-version = "1.0.0"
-plugin_api = 24
+version = "1.1.0"
+plugin_api = 42
 author = "Dogear"
 icon = "calendar-week"
 
@@ -13,3 +13,16 @@ entry = "reader.luau"
 [[widget]]
 id = "agenda"
 entry = "agenda.luau"
+
+[widget.actions]
+left = "panel-toggle dogear/agenda:week"
+
+[[panel]]
+id = "week"
+entry = "week.luau"
+width = 390
+height = "content"
+max_height = 480
+placement = "attached"
+position = "auto"
+open_near_click = true
