@@ -38,14 +38,18 @@ def _refresh_item(item, remote, observed):
     source["details"].update(remote["details"])
 
 
+def check_account(previous, site, user_id):
+    if type(user_id) is not int or user_id <= 0:
+        raise ValueError("Moodle must identify the signed-in student before a sync.")
+    if previous and (previous["site"], previous["user_id"]) != (site, user_id):
+        raise ValueError("This workspace is linked to a different Moodle account or site. Choose its original account or another workspace.")
+
+
 def merge_snapshot(data, snapshot, *, started_at=None):
     """Apply a fetch inside edit_catalog; omitted report fields keep their last observation."""
     site, user_id = snapshot["site"], snapshot["user_id"]
-    if type(user_id) is not int or user_id <= 0:
-        raise ValueError("Moodle must identify the signed-in student before a sync.")
     previous = data.get("moodle")
-    if previous and (previous["site"], previous["user_id"]) != (site, user_id):
-        raise ValueError("This workspace is linked to a different Moodle account or site. Choose its original account or another workspace.")
+    check_account(previous, site, user_id)
     observed = started_at or datetime.now(timezone.utc).isoformat()
     instant = datetime.fromisoformat(observed)
     if instant.tzinfo is None:
@@ -67,6 +71,11 @@ def merge_snapshot(data, snapshot, *, started_at=None):
         name = _label(remote["name"], f"Course {remote_id}")
         shortname = _label(remote["shortname"], name)
         course = courses.get(remote_id)
+        cached = "cached_from" in remote
+        if cached and (course is None or not course["moodle"]["enrolled"]
+                       or course["moodle"]["last_seen"] != remote["cached_from"]
+                       or previous["mode"] != snapshot["mode"]):
+            raise ValueError("Cached Moodle course data changed during sync. Run the sync again.")
         if course is None:
             code = _folder_code(shortname, remote_id, occupied)
             course = records.add_course(data, "Moodle", code)
@@ -74,11 +83,15 @@ def merge_snapshot(data, snapshot, *, started_at=None):
             course["moodle"] = {"id": remote_id, "reports": {}, "reports_at": {}}
             totals["new_courses"] += 1
         info = course["moodle"]
-        info.update(name=name, shortname=shortname, enrolled=True,
-                    last_seen=observed, warnings=remote["warnings"])
+        info.update(name=name, shortname=shortname, enrolled=True)
         info["reports"].update(remote["reports"])
         info["reports_at"].update(dict.fromkeys(remote["reports"], observed))
         totals["courses"] += 1
+        if cached:
+            totals["cached_courses"] = totals.get("cached_courses", 0) + 1
+            continue
+        info.update(last_seen=observed, warnings=remote["warnings"],
+                    full_read_complete=not (snapshot["warnings"] or remote["warnings"]))
         seen_keys = set()
         for entry in remote["items"]:
             key = entry["key"]

@@ -1,11 +1,12 @@
 """Read student-visible Moodle data using the local moodle-mcp v1.2.1 tools."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import unescape
 import re
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from .moodle_client import MoodleLoginRequired, MoodleToolError
+from .moodle_merge import check_account
 
 
 def canonical_site(value):
@@ -310,24 +311,52 @@ class Course:
                 "reports": self.reports, "warnings": list(dict.fromkeys(self.warnings))}
 
 
-def fetch(client, site):
+def _cacheable(info, enrollment, account, now):
+    if not info or not info["enrolled"] or info["warnings"]:
+        return False
+    # Older catalogs recorded global report failures only in the sync record.
+    if not info.get("full_read_complete", not account["warnings"]):
+        return False
+    last_seen = datetime.fromisoformat(info["last_seen"])
+    if not now - timedelta(days=7) < last_seen <= now:
+        return False
+    if enrollment.get("completed") is True:
+        return True
+    end = _date(enrollment.get("end"))
+    start = _date(enrollment.get("start"))
+    return bool(end and (not start or start <= end) and datetime.fromisoformat(end) < now - timedelta(days=30))
+
+
+def fetch(client, site, *, previous=None):
     """Collect a snapshot. Login and transport failures abort the entire refresh."""
     reader = Reader(client, canonical_site(site))
     identity = reader.call("whoami")
     if not isinstance(identity, dict) or not _positive_id(identity.get("userid")):
         raise ValueError("Moodle did not identify the signed-in account. Sign in again.")
     browser = identity.get("mode") == "browser_session"
+    mode = "browser_session" if browser else "mobile_api"
+    account = (previous or {}).get("moodle")
+    check_account(account, reader.site, identity["userid"])
+    known = {}
+    if account and account.get("mode") == mode:
+        known = {c["moodle"]["id"]: c["moodle"] for c in previous["courses"] if "moodle" in c}
     courses = {}
+    cached = {}
+    now = datetime.now(timezone.utc)
     for row in _rows(reader.call("list_courses")):
         if not _positive_id(row.get("id")) or row["id"] in courses:
             raise ValueError("The Moodle enrollment list contains an invalid or duplicate course ID.")
-        courses[row["id"]] = Course(reader, row, browser)
+        course = courses[row["id"]] = Course(reader, row, browser)
+        info = known.get(course.id)
+        if _cacheable(info, course.reports["enrollment"], account, now):
+            cached[course.id] = info["last_seen"]
 
     warnings = []
-    if courses:
+    refresh = {key: course for key, course in courses.items() if key not in cached}
+    if refresh:
         overall = reader.optional("grades_overview", warnings)
         for grade in overall or []:
-            course = courses.get(grade.get("courseid"))
+            course = refresh.get(grade.get("courseid"))
             if course:
                 course.reports["grade_overview"] = _fields(grade, "grade rank")
 
@@ -336,7 +365,7 @@ def fetch(client, site):
         past = reader.optional("deadlines", warnings, days=1, past_days=365)
         if any(window is not None and len(window) >= 50 for window in (upcoming, past)):
             warnings.append("Moodle returned the connector limit of 50 calendar events in a window; other dates may exist.")
-        for course in courses.values():
+        for course in refresh.values():
             course.contents()
             course.assessments("assign", "assignments")
             course.assessments("quiz", "quizzes")
@@ -349,7 +378,14 @@ def fetch(client, site):
     # Each tool independently resolves the signed-in account. Check even an empty
     # enrollment response, since it can mark existing courses as past enrollments.
     final = reader.call("whoami")
-    if not isinstance(final, dict) or final.get("userid") != identity["userid"]:
+    if (not isinstance(final, dict) or not _positive_id(final.get("userid")) or final["userid"] != identity["userid"]
+            or (final.get("mode") == "browser_session") != browser):
         raise ValueError("The signed-in Moodle account changed during sync. Run the sync again.")
-    return {"site": reader.site, "user_id": identity["userid"], "mode": "browser_session" if browser else "mobile_api",
-            "courses": [course.snapshot() for course in courses.values()], "warnings": list(dict.fromkeys(warnings))}
+    results = []
+    for course in courses.values():
+        entry = course.snapshot()
+        if course.id in cached:
+            entry["cached_from"] = cached[course.id]
+        results.append(entry)
+    return {"site": reader.site, "user_id": identity["userid"], "mode": mode,
+            "courses": results, "warnings": list(dict.fromkeys(warnings))}
