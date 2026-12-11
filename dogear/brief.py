@@ -53,6 +53,57 @@ def _when(due, today):
     return f"{day} · {due:%H:%M}"
 
 
+def date_range(brief):
+    start = date.fromisoformat(brief["start"])
+    end = date.fromisoformat(brief["end"])
+    if start.year != end.year:
+        return f"{start:%b} {start.day}, {start.year} – {end:%b} {end.day}, {end.year}"
+    if start.month != end.month:
+        return f"{start:%b} {start.day} – {end:%b} {end.day}"
+    return f"{start:%b} {start.day} – {end.day}"
+
+
+def folder_uri(root, path):
+    folder = Path(path).resolve()
+    if not folder.is_relative_to(Path(root).resolve()) or not folder.is_dir():
+        raise ValueError("This folder is no longer available in your Dogear workspace.")
+    return folder.as_uri()
+
+
+def action_uri(data, root, target, item_id):
+    """Resolve a panel action from the current catalog at click time."""
+    if target == "archive":
+        if item_id is not None:
+            raise ValueError("The archive action takes no assignment ID.")
+        archive = root / "Moodle"
+        return folder_uri(root, archive if archive.is_dir() else root)
+    item = next((i for i in data["items"] if i["id"] == item_id and i["kind"] == "assignment"), None)
+    if item is None:
+        raise ValueError("Choose an assignment from the agenda.")
+    if target == "folder":
+        course = next(c for c in data["courses"] if c["id"] == item["course"])
+        folder = _folder(root, course, item)
+        if folder:
+            return folder_uri(root, folder)
+    elif target == "moodle":
+        url = _activity_url(data.get("moodle", {}).get("site"), item.get("moodle", {}))
+        if url:
+            return url
+    raise ValueError("This assignment no longer has that destination.")
+
+
+def panel_data(brief):
+    def entry(row):
+        return {**{k: row[k] for k in ("id", "title", "course", "when")},
+                "has_url": bool(row["url"]), "has_folder": bool(row["folder"])}
+
+    synced = brief["last_sync"]
+    return {"range": date_range(brief), "items": [entry(row) for row in brief["items"]],
+            "next_due": entry(brief["next_due"]) if not brief["items"] and brief["next_due"] else None,
+            "last_sync": datetime.fromisoformat(synced).astimezone().strftime("%b %d, %H:%M") if synced else None,
+            "needs_login": brief["needs_login"]}
+
+
 def weekly_brief(data, root, now=None):
     """Read open work due from now through the end of the sixth following local day."""
     root = Path(root).expanduser()

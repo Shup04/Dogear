@@ -1,27 +1,11 @@
 """Small GTK window opened by the desktop bar."""
 
-from datetime import date, datetime
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
+from .brief import date_range, folder_uri
 from .workspace import read_catalog
-
-
-def _date_range(brief):
-    start = date.fromisoformat(brief["start"])
-    end = date.fromisoformat(brief["end"])
-    if start.year != end.year:
-        return f"{start:%b} {start.day}, {start.year} – {end:%b} {end.day}, {end.year}"
-    if start.month != end.month:
-        return f"{start:%b} {start.day} – {end:%b} {end.day}"
-    return f"{start:%b} {start.day} – {end.day}"
-
-
-def _folder_uri(root, path):
-    folder = Path(path).resolve()
-    if not folder.is_relative_to(root) or not folder.is_dir():
-        raise ValueError("This folder is no longer available in your Dogear workspace.")
-    return folder.as_uri()
 
 
 def _contents(Gtk, brief, root, open_uri, report_error):
@@ -35,13 +19,13 @@ def _contents(Gtk, brief, root, open_uri, report_error):
 
     def open_folder(button, path):
         try:
-            open_uri(_folder_uri(root, path))
+            open_uri(folder_uri(root, path))
         except (ValueError, OSError, RuntimeError) as error:
             report_error(str(error))
 
     body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
                    margin_start=18, margin_end=18, margin_top=16, margin_bottom=16)
-    body.append(label(_date_range(brief), "heading"))
+    body.append(label(date_range(brief), "heading"))
     if brief.get("needs_login"):
         login = label("Moodle needs sign-in. To sign in and refresh, run this from the Dogear checkout:\n"
                       "python3 -m dogear moodle sync --archive --incremental")

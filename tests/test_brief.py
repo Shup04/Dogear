@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from dogear.brief import weekly_brief, weekly_waybar
+from dogear.brief import action_uri, panel_data, weekly_brief, weekly_waybar
 
 
 class WeeklyBriefTests(unittest.TestCase):
@@ -53,6 +53,32 @@ class WeeklyBriefTests(unittest.TestCase):
         self.assertEqual(brief["items"][1]["due"], "2027-03-14T04:00:00-07:00")
         self.assertEqual(brief["next_due"]["title"], "Following week")
         self.assertEqual(weekly_waybar(brief)["class"], "today")
+
+    def test_dropdown_rows_and_click_destinations(self):
+        later = self.add("Report", "2027-03-23T14:00:00Z", moodle={})
+        panel = panel_data(self.brief())
+        self.assertEqual(panel["range"], "Mar 13 – 19")
+        self.assertEqual(panel["last_sync"], "Mar 13, 04:01")
+        self.assertEqual(panel["items"], [])
+        next_row = panel["next_due"]
+        self.assertEqual(next_row["id"], later["id"])
+        self.assertTrue(next_row["has_url"] and next_row["has_folder"])
+        self.assertNotIn("folder", next_row)
+        self.assertNotIn("url", next_row)
+        self.assertEqual(action_uri(self.data, self.root, "archive", None), (self.root / "Moodle").as_uri())
+        self.assertEqual(action_uri(self.data, self.root, "folder", later["id"]),
+                         (self.root / self.course["path"]).as_uri())
+        self.assertEqual(action_uri(self.data, self.root, "moodle", later["id"]),
+                         f"{self.site}/mod/assign/view.php?id=7")
+        later["moodle"]["url"] = "https://example.org/mod/assign/view.php?id=7"
+        with self.assertRaises(ValueError):
+            action_uri(self.data, self.root, "moodle", later["id"])
+        with self.assertRaises(ValueError):
+            action_uri(self.data, self.root, "folder", "../outside")
+        self.add("Lab", "2027-03-14T11:00:00Z")
+        panel = panel_data(self.brief())
+        self.assertEqual([r["title"] for r in panel["items"]], ["Lab"])
+        self.assertIsNone(panel["next_due"])
 
     def test_submitted_hidden_or_removed_activities_and_unenrolled_courses(self):
         due = "2027-03-14T17:00:00Z"

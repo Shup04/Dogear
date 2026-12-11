@@ -6,6 +6,7 @@ from html import escape
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 from . import moodle, records
@@ -58,7 +59,11 @@ def parser():
         command.add_argument("--json", action="store_true", help="print machine-readable JSON")
     bar = commands.add_parser("waybar", help="print the agenda as one Waybar JSON record")
     bar.add_argument("--week", action="store_true", help="show deadlines in the next seven calendar days")
-    commands.add_parser("widget", help="print the weekly desktop widget as plain-text JSON")
+    widget = commands.add_parser("widget", help="print the weekly desktop widget as plain-text JSON")
+    widget.add_argument("--panel-data", action="store_true", help="include rows and actions for the native dropdown")
+    launch = commands.add_parser("open", help="open a local archive folder or Moodle assignment")
+    launch.add_argument("target", choices=("archive", "folder", "moodle"))
+    launch.add_argument("item", nargs="?", help="assignment ID for folder and moodle")
     commands.add_parser("panel", help="open the weekly agenda window")
     for command in (deadlines, bar):
         command.add_argument("--upcoming", action="store_true", help="hide past deadlines")
@@ -106,8 +111,12 @@ def display(data, args):
         else:
             print(describe(context))
     elif args.command == "widget" or (args.command == "waybar" and args.week):
-        from .brief import weekly_brief, weekly_waybar
-        emit(weekly_waybar(weekly_brief(data, args.workspace.expanduser()), markup=args.command == "waybar"))
+        from .brief import panel_data, weekly_brief, weekly_waybar
+        brief = weekly_brief(data, args.workspace.expanduser())
+        record = weekly_waybar(brief, markup=args.command == "waybar")
+        if args.command == "widget" and args.panel_data:
+            record["agenda"] = panel_data(brief)
+        emit(record)
     elif args.command == "waybar":
         emit(waybar(data, upcoming=args.upcoming))
     elif args.command == "graph":
@@ -171,6 +180,10 @@ def main(argv=None):
         elif args.command == "panel":
             from .panel import show_panel
             return show_panel(root)
+        elif args.command == "open":
+            from .brief import action_uri
+            uri = action_uri(read_catalog(root), root, args.target, args.item)
+            return subprocess.run(["xdg-open", uri]).returncode
         elif args.command in ("list", "show", "agenda", "waybar", "widget", "graph"):
             display(read_catalog(root), args)
         else:
