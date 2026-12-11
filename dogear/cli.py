@@ -57,6 +57,9 @@ def parser():
     for command in (listing, show, deadlines):
         command.add_argument("--json", action="store_true", help="print machine-readable JSON")
     bar = commands.add_parser("waybar", help="print the agenda as one Waybar JSON record")
+    bar.add_argument("--week", action="store_true", help="show deadlines in the next seven calendar days")
+    commands.add_parser("widget", help="print the weekly desktop widget as plain-text JSON")
+    commands.add_parser("panel", help="open the weekly agenda window")
     for command in (deadlines, bar):
         command.add_argument("--upcoming", action="store_true", help="hide past deadlines")
     commands.add_parser("graph", help="export the course, item and reference graph as JSON")
@@ -102,6 +105,9 @@ def display(data, args):
             emit(context)
         else:
             print(describe(context))
+    elif args.command == "widget" or (args.command == "waybar" and args.week):
+        from .brief import weekly_brief, weekly_waybar
+        emit(weekly_waybar(weekly_brief(data, args.workspace.expanduser()), markup=args.command == "waybar"))
     elif args.command == "waybar":
         emit(waybar(data, upcoming=args.upcoming))
     elif args.command == "graph":
@@ -162,13 +168,17 @@ def main(argv=None):
         elif args.command == "init":
             init_workspace(root)
             print(f"Workspace ready at {root.absolute()}")
-        elif args.command in ("list", "show", "agenda", "waybar", "graph"):
+        elif args.command == "panel":
+            from .panel import show_panel
+            return show_panel(root)
+        elif args.command in ("list", "show", "agenda", "waybar", "widget", "graph"):
             display(read_catalog(root), args)
         else:
             print(update(root, args))
     except (ValueError, OSError) as error:
-        if args.command == "waybar":
-            emit({"text": "Dogear !", "tooltip": escape(f"Cannot read the workspace: {error}"), "class": "error"})
+        if args.command in ("waybar", "widget"):
+            detail = f"Cannot read the workspace: {error}"
+            emit({"text": "Dogear !", "tooltip": escape(detail) if args.command == "waybar" else detail, "class": "error"})
             return 0
         print(f"dogear: {error}", file=sys.stderr)
         return 1

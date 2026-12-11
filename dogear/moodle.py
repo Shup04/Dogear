@@ -46,7 +46,7 @@ def commands(group):
 
 def sign_in(client, site):
     if not sys.stdin.isatty():
-        raise ValueError("Sign in from a terminal with 'moodle login', then run 'moodle sync'.")
+        raise MoodleLoginRequired("Sign in from a terminal with 'moodle login', then run 'moodle sync'.")
     client.call("moodle_browser_open", {"url": site})
     try:
         print(f"Use the Log in button at {site} in the new Chromium window. Complete school sign-in and return to Moodle.")
@@ -78,7 +78,17 @@ def sync_lock(root):
             fcntl.flock(run_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("A sync is already running for this workspace.") from None
-        yield
+        yield run_fd
+
+
+def needs_login(root):
+    """Only a confirmed sign-in failure should prompt the student on their bar."""
+    try:
+        with _workspace(root) as fd, _walk(fd, (".dogear-sync",)) as run_fd:
+            os.stat("needs-login", dir_fd=run_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def sync(root, client, site, *, files=False, archive=False, incremental=False, retry_incomplete=False):
@@ -207,7 +217,7 @@ def run(root, args):
                 sign_in(client, site)
             else:
                 init_workspace(root)
-                with sync_lock(root):
+                with sync_lock(root) as run_fd:
                     from .archive import archive_blocked_until, defer_sync
                     until = archive_blocked_until(root)
                     if until > time.time():
@@ -216,9 +226,16 @@ def run(root, args):
                     try:
                         sync(root, client, site, files=args.files, archive=args.archive,
                              incremental=args.incremental, retry_incomplete=args.retry_incomplete)
+                    except MoodleLoginRequired:
+                        with suppress(FileExistsError):
+                            os.close(os.open("needs-login", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=run_fd))
+                        raise
                     except MoodleRateLimited as error:
                         defer_sync(root, error.retry_after)
                         raise
+                    else:
+                        with suppress(FileNotFoundError):
+                            os.unlink("needs-login", dir_fd=run_fd)
     else:
         try:
             data = read_catalog(root)

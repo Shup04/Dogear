@@ -57,6 +57,14 @@ class MoodleCommandsTests(unittest.TestCase):
               patch("dogear.moodle.MoodleClient"), patch("sys.stdin.isatty", return_value=False)):
             self.assertIn("moodle login", self.command("moodle", "sync", code=1))
         self.assertEqual((self.root / ".dogear.json").read_bytes(), before)
+        self.assertEqual(json.loads(self.command("widget"))["class"], "login")
+        self.assertEqual(json.loads(self.command("waybar", "--week"))["class"], "login")
+        result = {"site": SITE, "user_id": 1, "mode": "browser_session", "courses": [], "warnings": []}
+        with (patch("dogear.moodle.fetch", return_value=result),
+              patch("dogear.moodle.moodle_setup.executable", return_value="unused"),
+              patch("dogear.moodle.MoodleClient")):
+            self.command("moodle", "sync")
+        self.assertEqual(json.loads(self.command("widget"))["class"], "empty")
 
     def test_hourly_archive_and_show_paths(self):
         course = {"id": 2, "name": "History", "shortname": "HIST", "reports": {}, "warnings": [],
