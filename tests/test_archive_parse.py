@@ -107,3 +107,28 @@ class ActivityTest(unittest.TestCase):
         result = parse_activity(page, url, 'resource')
         self.assertTrue(result['recognized'])
         self.assertEqual(result['files'][0]['name'], 'Week 1.pdf')
+
+    def test_external_embeds_and_media_are_bookmarks_without_credentials(self):
+        page = '''<main>
+            <iframe src="https://www.youtube-nocookie.com/embed/aa_bb-12345?feature=oembed&amp;rel=0"></iframe>
+            <object data="https://media.example/public/lecture.pdf"></object>
+            <video><source src="https://media.example/lesson.mp4">
+                <track src="https://media.example/lesson.en.vtt"></video>
+            <audio src="https://media.example/discussion.ogg"></audio>
+            <a href="https://www.youtube.com/watch?v=aa_bb-12345">Video</a>
+            <embed src="https://media.example/handout.pdf?token=private">
+            <iframe width="1" height="1" src="https://tracking.example/one"></iframe>
+            <img src="https://tracking.example/one.gif">
+            <div hidden><iframe src="https://tracking.example/two"></iframe></div>
+            <iframe src="https://youtube.com/embed/aa_bb-12345?access_token=private"></iframe>
+            <picture><source src="https://tracking.example/header.webp"></picture>
+            </main>'''
+        result = view('page', page)
+        self.assertEqual(result['files'], [])
+        self.assertEqual(result['external'], ['https://www.youtube.com/watch?v=aa_bb-12345',
+                         'https://media.example/public/lecture.pdf', 'https://media.example/lesson.mp4',
+                         'https://media.example/lesson.en.vtt', 'https://media.example/discussion.ogg'])
+
+    def test_url_frameset_bookmarks_external_target(self):
+        page = '<frameset><frame src="https://university.test/public-slides"></frameset>'
+        self.assertEqual(view('url', page)['external'], ['https://university.test/public-slides'])

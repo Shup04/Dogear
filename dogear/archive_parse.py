@@ -35,6 +35,10 @@ _FEEDBACK = {'feedback', 'feedbacktable'}
 _ONLINE = re.compile(r'(summary|full)_assignsubmission_onlinetext_(\d+)')
 _CREDENTIAL = re.compile(r'\b(?:ws_?token|access_token|refresh_token|auth_?token|token|sesskey|MoodleSession|password)\s*[:=]\s*[^\s&<>]+', re.I)
 _SENSITIVE_PATH = re.compile(r'(?:^|/)(?:admin|auth|login|logout|token|token(?:pluginfile)?\.php|user|oauth2?)(?:/|$)', re.I)
+_YOUTUBE = {'www.youtube.com', 'youtube.com', 'm.youtube.com'}
+_YOUTUBE_EMBED = _YOUTUBE | {'www.youtube-nocookie.com', 'youtube-nocookie.com'}
+_PLAYER_FLAGS = {'autoplay', 'controls', 'rel', 'playsinline', 'enablejsapi', 'modestbranding',
+                 'showinfo', 'fs', 'cc_load_policy', 'loop', 'mute', 'start', 'end'}
 
 
 def _external(url):
@@ -43,10 +47,21 @@ def _external(url):
             or url.password is not None or _SENSITIVE_PATH.search(unquote(url.path))
             or _CREDENTIAL.search(unquote(url.path))):
         return None
+    video = re.fullmatch(r'/embed/([A-Za-z0-9_-]{11})/?', url.path)
+    if url.hostname.lower() in _YOUTUBE_EMBED and video:
+        # Save the video itself. Presentation settings need not accompany the bookmark.
+        try:
+            options = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True)
+        except ValueError:
+            return None
+        if all((key == 'feature' and value == 'oembed')
+               or (key in _PLAYER_FLAGS and re.fullmatch(r'[0-9]{1,8}', value)) for key, value in options):
+            return f'https://www.youtube.com/watch?v={video[1]}'
+        return None
     if url.query:
         # Public media identifiers are useful and have a well-defined format.
-        if (url.hostname.lower() not in {'www.youtube.com', 'youtube.com', 'm.youtube.com'}
-                or url.path != '/watch' or not re.fullmatch(r'v=[\w-]{11}', url.query)):
+        if (url.hostname.lower() not in _YOUTUBE or url.path != '/watch'
+                or not re.fullmatch(r'v=[A-Za-z0-9_-]{11}', url.query)):
             return None
     return urlunsplit(url._replace(fragment=''))
 
@@ -87,6 +102,7 @@ class _Region:
     feedback: bool = False
     online: tuple | None = None
     pre: bool = False
+    media: bool = False
 
 
 class _Activity(HTMLParser):
@@ -109,7 +125,7 @@ class _Activity(HTMLParser):
             chunks = self.chunks if region.online is None else self.online_chunks.setdefault(region.online, [])
             chunks.append((region.pre, value))
 
-    def _link(self, raw, region, anchor):
+    def _link(self, raw, region, bookmark):
         if not raw or not raw.isprintable() or '\\' in raw:
             return
         try:
@@ -117,7 +133,7 @@ class _Activity(HTMLParser):
             if link.username is not None or link.password is not None:
                 return
             if (link.scheme, link.netloc.lower()) != (self.url.scheme, self.url.netloc.lower()):
-                if anchor and (external := _external(link)):
+                if bookmark and (external := _external(link)):
                     self.external[external] = None
                 return
         except ValueError:
@@ -158,17 +174,19 @@ class _Activity(HTMLParser):
             self.truncated.add(region.online[0])
         region.ignored |= (tag in _IGNORE_TAGS or bool(classes & _IGNORE_CLASSES)
                            or role in ('navigation', 'dialog', 'complementary')
-                           or ident in ('nav-drawer', 'page-footer') or a.get('aria-hidden') == 'true')
+                           or ident in ('nav-drawer', 'page-footer') or a.get('aria-hidden') == 'true'
+                           or 'hidden' in a)
         if not region.ignored:
             is_header = bool(classes & {'activity-header', 'page-header-headings'}) or a.get('data-for') == 'page-activity-header'
             is_main = role == 'main' or tag == 'main' or ident == 'region-main'
-            # Legacy Resource display mode may contain only a frameset with the file frame.
-            resource_frames = tag == 'frameset' and self.kind == 'resource'
+            # Legacy URL/resource activities may contain only a frameset with their target.
+            resource_frames = tag == 'frameset' and self.kind in ('url', 'resource')
             region.main |= is_main or is_header or resource_frames
             self.has_main |= is_main or resource_frames
             region.student |= bool(classes & _STATUS)
             region.feedback |= bool(classes & (_FEEDBACK | {'attempthistory'}))
             region.pre |= tag == 'pre'
+            region.media |= tag in ('audio', 'video')
             if region.student:
                 for token in classes:
                     if match := _ONLINE.fullmatch(token):
@@ -182,7 +200,11 @@ class _Activity(HTMLParser):
                 attribute = {'a': 'href', 'object': 'data', 'embed': 'src', 'img': 'src', 'iframe': 'src',
                              'frame': 'src', 'video': 'src', 'audio': 'src', 'source': 'src', 'track': 'src'}.get(tag)
                 if attribute:
-                    self._link(a.get(attribute), region, tag == 'a')
+                    bookmark = (tag in ('a', 'audio', 'video', 'frame', 'iframe', 'object', 'embed')
+                                or tag in ('source', 'track') and region.media)
+                    if a.get('width') in ('0', '1') or a.get('height') in ('0', '1'):
+                        bookmark = False
+                    self._link(a.get(attribute), region, bookmark)
                 if tag == 'img' and a.get('alt') and not classes & {'icon', 'activityicon'}:
                     self._append(region, a['alt'])
         if tag not in _VOID:
