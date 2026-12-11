@@ -1,18 +1,20 @@
 """Connect Dogear's local catalog to a student's Moodle enrollment."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
 import sys
+import time
 
 from . import moodle_setup
-from .moodle_client import MoodleClient, MoodleLoginRequired, MoodleToolError
+from .moodle_client import MoodleClient, MoodleLoginRequired, MoodleRateLimited, MoodleToolError
 from .moodle_fetch import canonical_site, fetch
 from .moodle_merge import merge_snapshot
 from .views import select_course
-from .workspace import edit_catalog, ensure_course_dirs, init_workspace, read_catalog
+from .workspace import _walk, _workspace, edit_catalog, ensure_course_dirs, init_workspace, read_catalog
 
 
 TRU = "https://moodle.tru.ca"
@@ -27,6 +29,12 @@ def commands(group):
     for action in (login, sync):
         action.add_argument("--site", default=TRU, help="Moodle site URL (default: TRU)")
     sync.add_argument("--files", action="store_true", help="also download discoverable course attachments")
+    sync.add_argument("--archive", action="store_true", help="save resources and your submissions by opening their Moodle pages")
+    sync.add_argument("--incremental", action="store_true", help="reuse recent reports for completed courses")
+    sync.add_argument("--retry-incomplete", action="store_true", help="retry partial or unavailable archive items now")
+    archive_status = actions.add_parser("archive-status", help="show offline archive coverage")
+    archive_status.add_argument("--json", action="store_true")
+    archive_status.add_argument("--issues", action="store_true", help="list individual activities with missing material")
     status = actions.add_parser("status", help="show the last sync and any unavailable sources")
     grades = actions.add_parser("grades", help="show the last published grades Dogear could read")
     grades.add_argument("--course", help="course code, term/code or ID")
@@ -62,16 +70,27 @@ def sign_in(client, site):
             client.call("moodle_browser_close", {})
 
 
-def sync(root, client, site, *, files=False):
-    init_workspace(root)
+@contextmanager
+def sync_lock(root):
+    # Catalog writes use a shorter lock so offline reads and edits can continue.
+    with _workspace(root) as fd, _walk(fd, (".dogear-sync",), create=True) as run_fd:
+        try:
+            fcntl.flock(run_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("A sync is already running for this workspace.") from None
+        yield
+
+
+def sync(root, client, site, *, files=False, archive=False, incremental=False, retry_incomplete=False):
+    previous = read_catalog(root) if incremental else None
     started_at = datetime.now(timezone.utc).isoformat()
     print(f"Reading enrolled courses from {site}…", flush=True)
     try:
-        snapshot = fetch(client, site)
+        snapshot = fetch(client, site, previous=previous)
     except MoodleLoginRequired:
         sign_in(client, site)
         started_at = datetime.now(timezone.utc).isoformat()
-        snapshot = fetch(client, site)
+        snapshot = fetch(client, site, previous=previous)
     with edit_catalog(root) as (data, _):
         totals = merge_snapshot(data, snapshot, started_at=started_at)
         for course in data["courses"]:
@@ -79,6 +98,8 @@ def sync(root, client, site, *, files=False):
                 ensure_course_dirs(root, course)
     print(f"Synced {totals['courses']} courses and {totals['items']} activities "
           f"({totals['new_courses']} new courses, {totals['new_items']} new activities).")
+    if totals.get("cached_courses"):
+        print(f"Reused recent reports for {totals['cached_courses']} past courses.")
     if snapshot["warnings"] or any(c["warnings"] for c in snapshot["courses"]):
         print("Some reports were incomplete. Use 'moodle status' for details.")
     if files:
@@ -90,6 +111,25 @@ def sync(root, client, site, *, files=False):
             print(f"Saved {saved} new attachment copies. Already cached or unavailable: {skipped}.")
         else:
             print("Moodle supplied no direct attachment URLs in this sync. Use 'show' for activity links.")
+    if archive:
+        from .archive import archive_materials
+        result = archive_materials(root, site, snapshot["user_id"], retry_incomplete=retry_incomplete)
+        print_archive(result)
+
+
+def print_archive(result):
+    print("Offline archive")
+    for key, value in result.items():
+        if key == "blocked_until" and value:
+            print(f"  Earliest retry: {datetime.fromtimestamp(value).astimezone():%Y-%m-%d %H:%M %Z}")
+        elif key == "bytes":
+            print(f"  Saved material: {value / (1024 ** 2):,.1f} MiB")
+        elif isinstance(value, (int, float)) and (value or key in ("eligible", "complete", "pending")):
+            print(f"  {key.replace('_', ' ')}: {value:,}")
+    for entry in result.get("issues", ()):
+        print(f"  {entry['title']} [{entry['item_id']}] · {entry['status']}")
+        for issue in entry["issues"]:
+            print(f"    {issue}")
 
 
 def reports(data, args):
@@ -148,16 +188,37 @@ def reports(data, args):
 def run(root, args):
     if args.moodle_action == "setup":
         moodle_setup.setup()
+    elif args.moodle_action == "archive-status":
+        from .archive import archive_status
+        result = archive_status(root, read_catalog(root), include_issues=args.issues)
+        if args.json:
+            print(json.dumps(result))
+        else:
+            print_archive(result)
     elif args.moodle_action in ("login", "sync"):
+        if getattr(args, "retry_incomplete", False) and not args.archive:
+            raise ValueError("Use --retry-incomplete with --archive.")
         site = canonical_site(args.site)
         auth_home = Path(os.environ.get("MOODLE_MCP_HOME") or "~/.config/moodle-mcp").expanduser().resolve()
         if auth_home.is_relative_to(root.resolve()):
             raise ValueError("Choose a MOODLE_MCP_HOME outside your school workspace for sign-in data.")
-        with MoodleClient(moodle_setup.executable()) as client:
+        with MoodleClient(moodle_setup.executable(), interval=0.45) as client:
             if args.moodle_action == "login":
                 sign_in(client, site)
             else:
-                sync(root, client, site, files=args.files)
+                init_workspace(root)
+                with sync_lock(root):
+                    from .archive import archive_blocked_until, defer_sync
+                    until = archive_blocked_until(root)
+                    if until > time.time():
+                        resume = datetime.fromtimestamp(until, timezone.utc).astimezone()
+                        raise ValueError(f"Moodle sync is paused until {resume:%Y-%m-%d %H:%M %Z}.")
+                    try:
+                        sync(root, client, site, files=args.files, archive=args.archive,
+                             incremental=args.incremental, retry_incomplete=args.retry_incomplete)
+                    except MoodleRateLimited as error:
+                        defer_sync(root, error.retry_after)
+                        raise
     else:
         try:
             data = read_catalog(root)

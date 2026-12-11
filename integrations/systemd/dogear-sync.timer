@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Dogear's Moodle archive hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=2m
+
+[Install]
+WantedBy=timers.target

@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from dogear.cli import main
-from dogear.moodle_client import MoodleLoginRequired
+from dogear.moodle import sync_lock
+from dogear.moodle_client import MoodleLoginRequired, MoodleRateLimited
 from dogear.moodle_setup import install_bundle
 
 
@@ -56,6 +57,37 @@ class MoodleCommandsTests(unittest.TestCase):
               patch("dogear.moodle.MoodleClient"), patch("sys.stdin.isatty", return_value=False)):
             self.assertIn("moodle login", self.command("moodle", "sync", code=1))
         self.assertEqual((self.root / ".dogear.json").read_bytes(), before)
+
+    def test_hourly_archive_and_show_paths(self):
+        course = {"id": 2, "name": "History", "shortname": "HIST", "reports": {}, "warnings": [],
+                  "items": [{"key": "cm:14", "kind": "assignment", "title": "Journal",
+                             "details": {"type": "assign"}}]}
+        result = {"site": SITE, "user_id": 1, "mode": "browser_session", "courses": [course], "warnings": []}
+        with (patch("dogear.moodle.fetch", return_value=result) as fetch,
+              patch("dogear.moodle.moodle_setup.executable", return_value="unused"),
+              patch("dogear.moodle.MoodleClient"),
+              patch("dogear.archive.archive_materials", return_value={"eligible": 1}) as archive):
+            self.command("moodle", "sync", "--archive", "--incremental", "--retry-incomplete")
+            self.assertEqual(fetch.call_args.kwargs["previous"]["courses"], [])
+            archive.assert_called_once_with(self.root, SITE, 1, retry_incomplete=True)
+            with sync_lock(self.root):
+                self.assertIn("already running", self.command("moodle", "sync", code=1))
+            self.assertEqual(fetch.call_count, 1)
+        report = json.loads(self.command("moodle", "archive-status", "--issues", "--json"))
+        self.assertEqual((report["eligible"], report["pending"], report["issues"]), (1, 1, []))
+        file = {"role": "submission", "path": "Moodle/HIST/Work/Submitted/Journal/work.pdf", "source": "internal"}
+        with patch("dogear.archive.archive_item", return_value={"status": "complete", "files": [file]}):
+            archive = json.loads(self.command("show", "Journal", "--json"))["archive"]
+            self.assertEqual(archive["files"], [{"role": "submission", "path": file["path"]}])
+            self.assertIn(file["path"], self.command("show", "Journal"))
+
+    def test_metadata_throttle_persists_until_a_later_run(self):
+        with (patch("dogear.moodle.fetch", side_effect=MoodleRateLimited(3600)) as fetch,
+              patch("dogear.moodle.moodle_setup.executable", return_value="unused"),
+              patch("dogear.moodle.MoodleClient")):
+            self.assertIn("paused", self.command("moodle", "sync", code=1))
+            self.assertIn("paused until", self.command("moodle", "sync", code=1))
+            self.assertEqual(fetch.call_count, 1)
 
     def test_tampered_connector_never_installs(self):
         with self.assertRaisesRegex(ValueError, "checksum"):

@@ -10,7 +10,8 @@ From this checkout, use Python 3.11+ and Node.js 22+. Setup installs the pinned 
 
 ```sh
 python3 -m dogear moodle setup
-python3 -m dogear moodle sync --files
+python3 -m dogear moodle sync --archive
+python3 -m dogear moodle archive-status --issues
 python3 -m dogear moodle status
 python3 -m dogear agenda --upcoming
 python3 -m dogear moodle grades
@@ -25,13 +26,42 @@ Your workspace defaults to `~/Documents/Dogear`. If you previously exported a de
 | Enrollment and course outline | Current courses, sections, activities and links back to Moodle |
 | Assignments and quizzes | Available dates, submission status, marks and activity details. The agenda uses exact, timezone-aware deadlines. Human-readable dates are available in the item details when Moodle supplies only text. |
 | Gradebook | Course totals, grade items and available feedback. Use `moodle grades --course "COURSE CODE"` or `moodle report "COURSE CODE"` for the saved report. |
-| Files and other content | `--files` copies attachments with discoverable Moodle file URLs into Resources and links them to the activity. TRU's browser-session listings usually expose activity links only. Mobile-service connections can also expose assignment instructions, page text, attachments and announcements. |
+| Files and other content | With a saved browser sign-in, `--archive` opens File, Folder, Page, URL and Assignment activities. It saves available originals, assignment instructions, your own visible submissions, and published feedback. For mobile-service connections, `--files` copies attachments advertised directly in the reports. |
 
 `show "Activity title"` displays the Moodle link and available details. `moodle status` shows the connection mode, last sync and incomplete reports. Dogear keeps the last successful data when a source is temporarily unavailable. The upstream deadline tool provides at most 50 calendar events per requested window. Dogear also reads assignment and quiz reports directly. Use `agenda --upcoming` or `waybar --upcoming` to hide past deadlines from earlier courses.
 
 For course materials, `list --course "COURSE CODE"` lists the linked items. If a course offers **More → Download course content** in Moodle, you can also save its ZIP in the course's Resources folder. Availability depends on school and instructor settings. [Moodle student download guide](https://docs.moodle.org/502/en/Download_course_content)
 
 The workspace holds your private course records. The connector keeps its browser profile and reusable session under `~/.config/moodle-mcp` by default. Keep this location outside Git. The connector bundle is installed under `~/.local/share/dogear` by default. To use your own compatible executable, set `DOGEAR_MOODLE_MCP` to its path. [Connector release and coverage](https://github.com/college-things/moodle-mcp/tree/v1.2.1)
+
+### Browse your offline archive
+
+Open a course under `~/Documents/Dogear/Moodle/`. Each activity folder includes its Moodle ID so that two assignments with the same name stay distinct.
+
+| Within a course | What goes there |
+| --- | --- |
+| `Resources/Moodle/<activity>/` | Handouts, slides, folder contents, instructions, visible feedback and bookmarks |
+| `Work/Submitted/<assignment>/` | Copies of your submitted files and online text exposed on the assignment page |
+| `Work/` and `Notes/` | Your editable drafts and notes |
+
+Run `python3 -m dogear show "Activity title"` to see each saved path and any gaps. `moodle archive-status --issues` lists incomplete activities. External links remain bookmarks. Quiz attempts and forum discussions fall outside the material archive. Files you already saved remain available when a course disappears from Moodle.
+
+Archive copies are read-only. A changed file gets a new revision beside the original. The private `.dogear-archive/` folder records paths, checksums and progress after each activity. Include its JSON files if you back up or move the workspace. A normal sync resumes after an interruption. Use `moodle sync --archive --incremental --retry-incomplete` to revisit just the incomplete activities ahead of their next scheduled check, along with anything new or due for refresh.
+
+### Refresh hourly on Linux
+
+The supplied systemd user timer uses the checkout at `~/repositories/dogear` and workspace at `~/Documents/Dogear`. From the checkout, run
+
+```sh
+systemctl --user link "$PWD/integrations/systemd/dogear-sync.service" "$PWD/integrations/systemd/dogear-sync.timer"
+systemctl --user daemon-reload
+systemctl --user enable --now dogear-sync.timer
+systemctl --user list-timers dogear-sync.timer
+```
+
+The timer runs an incremental sync every hour while your user manager is running and catches up after a missed run. Dogear checks enrollment every time, so newly listed courses appear automatically. Recent reports for completed or long-ended courses can be reused for seven days. Visible changes in an activity's metadata trigger a material check. Other checks are spaced hourly for current assignments, daily for other current materials and weekly for older material.
+
+Opening activities can mark them viewed in Moodle. The archive reads one page or attachment at a time, spaces requests, and honors server backoff. Use `journalctl --user -u dogear-sync.service -n 25` to see the last run. If Moodle asks for sign-in, run `python3 -m dogear moodle login` from the checkout, then `systemctl --user start dogear-sync.service`. To pause the hourly schedule, use `systemctl --user disable --now dogear-sync.timer`.
 
 ## Enter a course manually
 

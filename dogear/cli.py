@@ -88,6 +88,16 @@ def display(data, args):
         list_items(data, args)
     elif args.command == "show":
         context = item_context(data, select_item(data, args.item))
+        if "moodle" in context["item"]:
+            from .archive import archive_item
+            saved = archive_item(args.workspace.expanduser(), context["item"])
+            if saved:
+                context["archive"] = {
+                    "status": saved["status"],
+                    "files": [{"path": f["path"], "role": f["role"]} for f in saved["files"]],
+                    "revisions": saved.get("revisions", []),
+                    "issues": saved.get("issues", []),
+                }
         if args.json:
             emit(context)
         else:

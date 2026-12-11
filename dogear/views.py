@@ -63,6 +63,14 @@ def describe(context):
                 text = "".join(char for char in str(value) if char.isprintable() or char == "\n")
                 lines.append(f"{label}: {text}")
 
+    if saved := context.get("archive"):
+        lines.extend(("", f"Offline archive · {saved['status']}"))
+        for file in saved["files"]:
+            lines.append(f"  {file['role'].replace('_', ' ')} · {file['path']}")
+        for path in saved["revisions"]:
+            lines.append(f"  Earlier copy · {path}")
+        lines.extend(f"  {issue}" for issue in saved["issues"])
+
     for heading, key in (("References", "references"), ("Referenced by", "referenced_by")):
         entries = context[key]
         if entries:

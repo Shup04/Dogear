@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync Dogear's private Moodle workspace and offline materials
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/repositories/dogear
+ExecStart=/usr/bin/env python3 -m dogear --workspace "%h/Documents/Dogear" moodle sync --archive --incremental
+UMask=0077
+StandardInput=null
+TimeoutStartSec=infinity

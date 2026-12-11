@@ -2,9 +2,10 @@
 
 import json
 import os
+import re
 import select
 import subprocess
-from time import monotonic
+from time import monotonic, sleep
 
 
 PROTOCOL = "2025-11-25"
@@ -22,6 +23,14 @@ class MoodleConnectionError(ValueError):
     """The connector could not complete the protocol exchange."""
 
 
+class MoodleRateLimited(MoodleConnectionError):
+    """The metadata connector reported throttling without exposing response headers."""
+
+    def __init__(self, retry_after):
+        self.retry_after = retry_after
+        super().__init__("Moodle is limiting requests or temporarily unavailable. Dogear has paused the sync.")
+
+
 class MoodleToolError(ValueError):
     """A Moodle tool failed while the connector remained available."""
 
@@ -34,6 +43,10 @@ def _handle_error(tool, detail):
     # Server errors can include a URL, session key, page contents or user info.
     # Classify known failures locally and only return our own messages.
     detail = detail.lower()
+    if re.search(r"\b(?:http|status)\s+429\b|too many requests|rate limit", detail):
+        raise MoodleRateLimited(3600)
+    if re.search(r"\b(?:http|status)\s+503\b", detail):
+        raise MoodleRateLimited(300)
     if tool == "moodle_browser_open" and "complete sign-in in the browser window" in detail:
         # The window opened on the SSO provider. Let the user finish there.
         return
@@ -42,7 +55,9 @@ def _handle_error(tool, detail):
         "session expired", "invalidtoken", "sign in to moodle", "complete sign-in",
         "call moodle_login", "invalid token", "sessionexpired",
     )
-    if any(message in detail for message in login_messages):
+    if any(message in detail for message in login_messages) or (
+        tool == "moodle_whoami" and "it may want you to accept a policy or enrol first" in detail
+    ):
         raise MoodleLoginRequired("Moodle sign-in is needed. Complete login in the connector browser.")
     if "could not open chromium" in detail:
         raise MoodleToolError("Chromium could not open. Run 'moodle-mcp browser-install' and close any other connector window.")
@@ -52,9 +67,11 @@ def _handle_error(tool, detail):
 
 
 class MoodleClient:
-    def __init__(self, executable="moodle-mcp", *, timeout=90):
+    def __init__(self, executable="moodle-mcp", *, timeout=90, interval=0):
         self.executable = executable
         self.timeout = timeout
+        self.interval = interval
+        self._last_call = 0.0
         self._process = None
         self._buffer = bytearray()
         self._id = 0
@@ -167,6 +184,10 @@ class MoodleClient:
     def call(self, name, arguments):
         if name not in TOOLS:
             raise MoodleToolError("Dogear does not support that Moodle operation.")
+        delay = self.interval - (monotonic() - self._last_call)
+        if delay > 0:
+            sleep(delay)
+        self._last_call = monotonic()
         result = self._request("tools/call", {"name": name, "arguments": arguments})
         blocks = result.get("content")
         if not isinstance(blocks, list):
