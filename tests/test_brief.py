@@ -51,8 +51,66 @@ class WeeklyBriefTests(unittest.TestCase):
         self.assertEqual([row["when"] for row in brief["items"]],
                          ["Today · 23:45", "Tomorrow · 04:00", "Fri, Mar 19 · 23:59"])
         self.assertEqual(brief["items"][1]["due"], "2027-03-14T04:00:00-07:00")
+        self.assertEqual([r["title"] for r in brief["overdue"]], ["Earlier today"])
+        self.assertEqual(brief["overdue"][0]["when"], "Today · 23:29")
         self.assertEqual(brief["next_due"]["title"], "Following week")
-        self.assertEqual(weekly_waybar(brief)["class"], "today")
+        self.assertEqual(weekly_waybar(brief)["class"], "overdue")
+
+    def test_overdue_is_newest_first_and_keeps_upcoming_visible(self):
+        self.add("Older", "2027-02-01T12:00:00Z", moodle={})
+        self.add("Next <report>", "2027-03-13T23:29:59-08:00", moodle={})
+        self.add("Due this instant", self.now.isoformat())
+        brief = self.brief()
+        panel = panel_data(brief)
+        self.assertEqual([r["title"] for r in panel["overdue"]], ["Next <report>", "Older"])
+        self.assertTrue(panel["overdue"][0]["has_folder"] and panel["overdue"][0]["has_url"])
+        self.assertEqual([r["title"] for r in panel["items"]], ["Due this instant"])
+        bar = weekly_waybar(brief)
+        self.assertEqual(bar["text"], "2 overdue · Next &lt;report&gt;")
+        self.assertIn("Due this instant", bar["tooltip"])
+        self.assertIn("Next <report>", weekly_waybar(brief, markup=False)["tooltip"])
+        login = weekly_waybar({**brief, "needs_login": True})
+        self.assertEqual(login["class"], "login")
+        self.assertIn("2 overdue", login["tooltip"])
+
+    def test_overdue_uses_current_courses_and_outstanding_activities(self):
+        due = "2027-03-12T10:00:00-08:00"
+        for course_id, enrollment in {
+            "ended": {"end": "2027-03-12T23:00:00Z"},
+            "complete": {"completed": True},
+            "current": {"end": "2027-03-20T00:00:00Z"},
+            "unknown": {"start": "2027-01-01T00:00:00Z", "end": "1970-01-01T00:00:00Z"},
+            "unset": {"end": "1970-01-01T00:00:00Z"},
+        }.items():
+            self.data["courses"].append({**self.course, "id": course_id,
+                                         "moodle": {**self.course["moodle"], "reports": {"enrollment": enrollment}}})
+            self.add(course_id, due, course=course_id, moodle={})
+        self.data["courses"].append({**self.course, "id": "old", "moodle": {"enrolled": False}})
+        self.add("Local work in old course", due, course="old")
+        self.add("Manual", due)
+        self.add("Done", due)["status"] = "done"
+        self.add("Removed", due, moodle={"last_seen": "2027-01-01T00:00:00Z"})
+        for title, details in {
+            "Hidden": {"visible": False},
+            "Submitted": {"submitted": True},
+            "Completed": {"completed": True},
+            "Finished quiz": {"attempts": [{"state": "finished"}]},
+            "Unfinished quiz": {"attempts": [{"state": "inprogress"}]},
+            "Open retake": {"attempts": [{"state": "finished"}, {"state": "overdue"}]},
+            "Draft with partial credit": {"submitted": False, "grade": "2.00"},
+        }.items():
+            self.add(title, due, moodle={"details": details})
+
+        self.add("Later", "2027-03-22T00:00:00Z")
+        brief = self.brief()
+        self.assertEqual({r["title"] for r in brief["overdue"]}, {"current", "unknown", "unset", "Manual",
+                                                                 "Unfinished quiz", "Open retake", "Draft with partial credit"})
+        self.assertEqual(brief["items"], [])
+        self.assertEqual(panel_data(brief)["next_due"]["title"], "Later")
+        bar = weekly_waybar(brief)
+        self.assertIn("+4 more overdue", bar["tooltip"])
+        self.assertIn("Nothing upcoming this week", bar["tooltip"])
+        self.assertIn("Later", bar["tooltip"])
 
     def test_dropdown_rows_and_click_destinations(self):
         later = self.add("Report", "2027-03-23T14:00:00Z", moodle={})

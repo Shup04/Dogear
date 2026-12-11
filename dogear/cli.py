@@ -58,12 +58,12 @@ def parser():
     for command in (listing, show, deadlines):
         command.add_argument("--json", action="store_true", help="print machine-readable JSON")
     bar = commands.add_parser("waybar", help="print the agenda as one Waybar JSON record")
-    bar.add_argument("--week", action="store_true", help="show deadlines in the next seven calendar days")
+    bar.add_argument("--week", action="store_true", help="show overdue work and the next seven calendar days")
     widget = commands.add_parser("widget", help="print the weekly desktop widget as plain-text JSON")
     widget.add_argument("--panel-data", action="store_true", help="include rows and actions for the native dropdown")
-    launch = commands.add_parser("open", help="open a local archive folder or Moodle assignment")
-    launch.add_argument("target", choices=("archive", "folder", "moodle"))
-    launch.add_argument("item", nargs="?", help="assignment ID for folder and moodle")
+    launch = commands.add_parser("open", help="open the archive or an assignment in Files, Kitty, or Moodle")
+    launch.add_argument("target", choices=("archive", "folder", "terminal", "moodle"))
+    launch.add_argument("item", nargs="?", help="assignment ID (omit for the archive with terminal or archive)")
     commands.add_parser("panel", help="open the weekly agenda window")
     for command in (deadlines, bar):
         command.add_argument("--upcoming", action="store_true", help="hide past deadlines")
@@ -112,7 +112,8 @@ def display(data, args):
             print(describe(context))
     elif args.command == "widget" or (args.command == "waybar" and args.week):
         from .brief import panel_data, weekly_brief, weekly_waybar
-        brief = weekly_brief(data, args.workspace.expanduser())
+        include_overdue = args.command == "widget" or not args.upcoming
+        brief = weekly_brief(data, args.workspace.expanduser(), include_overdue=include_overdue)
         record = weekly_waybar(brief, markup=args.command == "waybar")
         if args.command == "widget" and args.panel_data:
             record["agenda"] = panel_data(brief)
@@ -181,9 +182,14 @@ def main(argv=None):
             from .panel import show_panel
             return show_panel(root)
         elif args.command == "open":
-            from .brief import action_uri
-            uri = action_uri(read_catalog(root), root, args.target, args.item)
-            return subprocess.run(["xdg-open", uri]).returncode
+            from .brief import action_folder, action_uri
+            from .desktop import open_location
+            data = read_catalog(root)
+            if args.target == "moodle":
+                uri = action_uri(data, root, args.target, args.item)
+                return subprocess.run(["xdg-open", uri]).returncode
+            folder = action_folder(data, root, args.target, args.item)
+            open_location(root, folder, terminal=args.target == "terminal")
         elif args.command in ("list", "show", "agenda", "waybar", "widget", "graph"):
             display(read_catalog(root), args)
         else:

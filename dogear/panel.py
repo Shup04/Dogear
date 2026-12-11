@@ -4,7 +4,8 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 
-from .brief import date_range, folder_uri
+from .brief import date_range
+from .desktop import open_location
 from .workspace import read_catalog
 
 
@@ -17,11 +18,20 @@ def _contents(Gtk, brief, root, open_uri, report_error):
             widget.add_css_class(style)
         return widget
 
-    def open_folder(button, path):
+    def open_folder(button, path, terminal):
         try:
-            open_uri(folder_uri(root, path))
-        except (ValueError, OSError, RuntimeError) as error:
+            open_location(root, path, terminal=terminal)
+        except (ValueError, OSError) as error:
             report_error(str(error))
+        else:
+            report_error("")
+
+    def add_folder_actions(actions, path, description):
+        for title, app, terminal in (("File manager", "the file manager", False), ("Kitty", "a Kitty terminal", True)):
+            button = Gtk.Button(label=title)
+            button.set_tooltip_text(f"Open {description} in {app}")
+            button.connect("clicked", open_folder, path, terminal)
+            actions.append(button)
 
     body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
                    margin_start=18, margin_end=18, margin_top=16, margin_bottom=16)
@@ -32,15 +42,13 @@ def _contents(Gtk, brief, root, open_uri, report_error):
         login.set_selectable(True)
         body.append(login)
 
-    entries = brief["items"]
-    if not entries:
-        next_due = brief.get("next_due")
-        body.append(label("Nothing due this week", "title-3"))
-        if next_due:
-            body.append(label("Next deadline", "heading"))
-            entries = [next_due]
+    overdue = brief["overdue"]
+    week = brief["items"]
+    next_due = brief.get("next_due")
+    max_height = 180 if overdue and (week or next_due) else 336
 
-    if entries:
+    def section(title, entries):
+        body.append(label(title, "heading"))
         rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         rows.add_css_class("boxed-list")
         for item in entries:
@@ -55,29 +63,35 @@ def _contents(Gtk, brief, root, open_uri, report_error):
                 moodle.connect("clicked", lambda button, url: open_uri(url), item["url"])
                 actions.append(moodle)
             if item.get("folder"):
-                folder = Gtk.Button(label="Folder")
-                folder.set_tooltip_text("Open local assignment or course folder")
-                folder.connect("clicked", open_folder, item["folder"])
-                actions.append(folder)
+                add_folder_actions(actions, item["folder"], "the assignment folder")
             if actions.get_first_child():
                 details.append(actions)
             row = Gtk.ListBoxRow(activatable=False, selectable=False, child=details)
             rows.append(row)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                    propagate_natural_height=True, max_content_height=336, child=rows)
+                                    propagate_natural_height=True, max_content_height=max_height, child=rows)
         body.append(scroll)
+
+    if overdue:
+        section(f"Overdue ({len(overdue)})", overdue)
+    if week:
+        section("Due this week", week)
+    else:
+        body.append(label("Nothing upcoming this week" if overdue else "Nothing due this week", "title-3"))
+        if next_due:
+            section("Next deadline", [next_due])
+
     body.append(Gtk.Separator())
-    footer = Gtk.Box(spacing=12)
+    footer = Gtk.Box(spacing=6)
+    archive = label("Archive", "heading")
+    archive.set_hexpand(True)
+    footer.append(archive)
+    moodle_dir = root / "Moodle"
+    add_folder_actions(footer, moodle_dir if moodle_dir.is_dir() else root, "the archive")
+    body.append(footer)
     if brief.get("last_sync"):
         synced = datetime.fromisoformat(brief["last_sync"]).astimezone()
-        status = label(f"Last synced {synced:%b %d, %H:%M}", "caption", "dim-label")
-        status.set_hexpand(True)
-        footer.append(status)
-    archive = Gtk.Button(label="Open archive")
-    moodle_dir = root / "Moodle"
-    archive.connect("clicked", open_folder, moodle_dir if moodle_dir.is_dir() else root)
-    footer.append(archive)
-    body.append(footer)
+        body.append(label(f"Last synced {synced:%b %d, %H:%M}", "caption", "dim-label"))
     return body
 
 
@@ -125,7 +139,7 @@ def show_panel(root):
 
         def report_error(text):
             message.set_text(text)
-            message.set_visible(True)
+            message.set_visible(bool(text))
 
         def opened(launcher, result):
             try:

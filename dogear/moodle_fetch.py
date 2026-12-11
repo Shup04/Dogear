@@ -311,6 +311,16 @@ class Course:
                 "reports": self.reports, "warnings": list(dict.fromkeys(self.warnings))}
 
 
+def enrollment_end(enrollment):
+    """Read the course end date, ignoring Moodle's zero timestamp for an unset date."""
+    start = _date(enrollment.get("start"))
+    end = _date(enrollment.get("end"))
+    if not end or (start and end < start):
+        return None
+    instant = datetime.fromisoformat(end)
+    return None if instant.timestamp() == 0 else instant
+
+
 def _cacheable(info, enrollment, account, now):
     if not info or not info["enrolled"] or info["warnings"]:
         return False
@@ -322,9 +332,8 @@ def _cacheable(info, enrollment, account, now):
         return False
     if enrollment.get("completed") is True:
         return True
-    end = _date(enrollment.get("end"))
-    start = _date(enrollment.get("start"))
-    return bool(end and (not start or start <= end) and datetime.fromisoformat(end) < now - timedelta(days=30))
+    end = enrollment_end(enrollment)
+    return end is not None and end < now - timedelta(days=30)
 
 
 def fetch(client, site, *, previous=None):

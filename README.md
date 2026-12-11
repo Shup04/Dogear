@@ -112,7 +112,9 @@ The agenda shows open assignments with deadlines, in local time. Use `due ITEM c
 
 ## Desktop agenda
 
-The calendar widget reads the local workspace once per minute. Hover for deadlines or click for a seven-day agenda. Each assignment can open in Moodle or in its local folder. On a quiet week the panel also shows the next known deadline. You can open the archive and see when Moodle last synced. Press Escape to close the panel.
+The calendar widget reads the local workspace once per minute. Hover for deadlines or click for overdue work and the next seven days. Overdue assignments appear newest first. Dogear skips past deadlines from courses Moodle marks completed or ended, and skips work marked done or confirmed submitted or completed. If you finished an activity that Moodle still shows as open, use `dogear status "Activity title" done`. On a quiet week the panel also shows the next known deadline.
+
+Choose **File manager** or **Kitty** on an assignment to open its local folder. The **Archive** row offers the same choices for the whole collection. File manager uses Nautilus when installed and falls back to the desktop default. **Moodle** opens the original activity in your browser. From the command line, `dogear open terminal` opens Kitty at the archive and `dogear open terminal ASSIGNMENT_ID` opens it at the assignment. Press Escape to close the panel.
 
 For the desktop integrations, link the launcher once from this checkout. It uses the system Python.
 
