@@ -1,0 +1,5 @@
+#!/bin/sh
+# Resolve the checkout even when this launcher is symlinked into ~/.local/bin.
+launcher=$(readlink -f -- "$0") || exit 1
+cd -- "$(dirname -- "$launcher")/.." || exit 1
+exec /usr/bin/python3 -m dogear "$@"

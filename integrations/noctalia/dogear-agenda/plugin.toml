@@ -1,0 +1,15 @@
+id = "dogear/agenda"
+name = "Dogear"
+description = "Upcoming assignment deadlines from your local Dogear workspace."
+version = "1.0.0"
+plugin_api = 24
+author = "Dogear"
+icon = "calendar-week"
+
+[[service]]
+id = "reader"
+entry = "reader.luau"
+
+[[widget]]
+id = "agenda"
+entry = "agenda.luau"

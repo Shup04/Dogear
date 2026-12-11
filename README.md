@@ -110,20 +110,45 @@ python3 -m dogear status "Lab 1" done
 
 The agenda shows open assignments with deadlines, in local time. Use `due ITEM clear` to remove a local deadline and `status ITEM open` to reopen work. Personal progress stays separate from Moodle’s submission and grading records. Confirmed Moodle submissions drop out of the open agenda.
 
-## Waybar
+## Desktop agenda
 
-Add `custom/dogear` to one of your Waybar module lists and include this module definition in the bar configuration. This example runs directly from the checkout in `~/repositories/dogear`.
+The calendar widget reads the local workspace once per minute. Hover for deadlines or click for a seven-day agenda. Each assignment can open in Moodle or in its local folder. On a quiet week the panel also shows the next known deadline. The footer shows the last Moodle sync and opens the archive. Press Escape to close the panel.
+
+Run `python3 -m dogear panel` from the checkout to try the window. It uses GTK 4.10+ and PyGObject. For the desktop integrations, link the launcher once from this checkout. It uses the system Python.
+
+```sh
+mkdir -p ~/.local/bin
+ln -s "$PWD/integrations/dogear-desktop" ~/.local/bin/dogear-desktop
+```
+
+### Noctalia 5.5
+
+Install the local plugin, then add the **Dogear** agenda widget to a group in Noctalia’s bar settings. Each monitor shares the same agenda reader. [Noctalia bar widgets](https://docs.noctalia.dev/noctalia/v5.5.0/bar/widgets/)
+
+```sh
+mkdir -p ~/.local/share/noctalia/plugins/dogear-agenda ~/.config/noctalia
+cp integrations/noctalia/dogear-agenda/* ~/.local/share/noctalia/plugins/dogear-agenda/
+cp integrations/noctalia/dogear.toml ~/.config/noctalia/
+noctalia msg config-reload
+noctalia msg plugins enable dogear/agenda
+```
+
+### Waybar
+
+Add `custom/dogear` to a module list and include this definition in your configuration.
 
 ```jsonc
 "custom/dogear": {
-  "exec": "PYTHONPATH=\"$HOME/repositories/dogear\" python3 -m dogear waybar",
+  "exec": "\"$HOME/.local/bin/dogear-desktop\" waybar --week",
   "return-type": "json",
   "interval": 60,
-  "max-length": 48
+  "max-length": 42,
+  "exec-on-event": false,
+  "on-click": "\"$HOME/.local/bin/dogear-desktop\" panel"
 }
 ```
 
-The bar shows the first open deadline and the tooltip lists up to five. An unreadable workspace has a distinct error state. If you install this project in a Python environment, its `dogear` executable supports the same commands from any directory.
+The weekly widget flags a confirmed Moodle sign-in failure while keeping saved deadlines available in the panel. The original `waybar` and `waybar --upcoming` commands are also available.
 
 ## Data and integrations
 
