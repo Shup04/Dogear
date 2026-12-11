@@ -15,3 +15,6 @@ dogear = "dogear.cli:main"
 
 [tool.setuptools]
 packages = ["dogear"]
+
+[tool.setuptools.package-data]
+dogear = ["archive_web.mjs"]
