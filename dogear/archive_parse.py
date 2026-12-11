@@ -39,6 +39,60 @@ _YOUTUBE = {'www.youtube.com', 'youtube.com', 'm.youtube.com'}
 _YOUTUBE_EMBED = _YOUTUBE | {'www.youtube-nocookie.com', 'youtube-nocookie.com'}
 _PLAYER_FLAGS = {'autoplay', 'controls', 'rel', 'playsinline', 'enablejsapi', 'modestbranding',
                  'showinfo', 'fs', 'cc_load_policy', 'loop', 'mute', 'start', 'end'}
+_UTM = {'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'utm_id'}
+
+
+def _timed_video(url):
+    """Canonicalize only an identifiable public YouTube video and playback time."""
+    host = (url.hostname or '').lower()
+    if host not in _YOUTUBE | {'youtu.be'} or url.scheme not in ('http', 'https'):
+        return None
+    try:
+        pairs = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return None
+    params = dict(pairs)
+    if len(params) != len(pairs):
+        return None
+    if host == 'youtu.be':
+        video = url.path.removeprefix('/')
+    elif url.path == '/watch':
+        video = params.pop('v', '')
+    else:
+        return None
+    if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video) or set(params) - {'t'}:
+        return None
+    dest = f'https://www.youtube.com/watch?v={video}'
+    if 't' in params:
+        timestamp = params['t']
+        if not re.fullmatch(r'(?:\d{1,7}s?|(?=\d)(?:\d{1,3}h)?(?:\d{1,3}m)?(?:\d{1,3}s)?)', timestamp, re.ASCII):
+            return None
+        dest += '&t=' + timestamp
+    return dest
+
+
+def _origin(url):
+    """Expose only the site hosting a protected launch target."""
+    if url.scheme not in ('http', 'https') or not re.fullmatch(r'[a-zA-Z0-9.-]+', url.hostname or ''):
+        return None
+    port = url.port
+    suffix = f':{port}' if port is not None and port != (443 if url.scheme == 'https' else 80) else ''
+    return f'{url.scheme}://{url.hostname}{suffix}'
+
+
+def _url_bookmark(url):
+    if url.username is not None or url.password is not None:
+        return None
+    if dest := _timed_video(url):
+        return dest
+    if url.query:
+        try:
+            params = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True)
+        except ValueError:
+            return None
+        if params and all(k in _UTM for k, _ in params):
+            url = url._replace(query='')
+    return _external(url)
 
 
 def _external(url):
@@ -74,6 +128,7 @@ def _clean_text(value):
             return '[link]'
 
     value = re.sub(r'https?://[^\s<>]+', plain_url, value, flags=re.I)
+    value = re.sub(r'(?<![a-z])ttps://[^\s<>]+', '[link]', value, flags=re.I)
     value = _CREDENTIAL.sub('[redacted]', value)
     return ''.join(c if c.isprintable() or c in '\n\t' else ' ' for c in value)
 
@@ -104,6 +159,7 @@ class _Region:
     pre: bool = False
     media: bool = False
     course_main: bool = False
+    launch: bool = False
 
 
 class _Activity(HTMLParser):
@@ -120,6 +176,8 @@ class _Activity(HTMLParser):
         self.truncated = set()
         self.files = {}
         self.external = {}
+        self.restricted_origins = {}
+        self.possible_launches = {}
 
     def _scope(self, region, tag, attrs, ident, classes):
         header = bool(classes & {'activity-header', 'page-header-headings'}) or attrs.get('data-for') == 'page-activity-header'
@@ -128,28 +186,55 @@ class _Activity(HTMLParser):
         frames = tag == 'frameset' and self.kind in ('url', 'resource')
         region.main |= main or header or frames
         self.has_main |= main or frames
+        region.launch |= self.kind == 'url' and region.main and (
+            frames or bool(classes & {'urlworkaround', 'url-workaround', 'urlcontent', 'resourcecontent'})
+            or ident in ('urlworkaround', 'resourceobject'))
 
     def _append(self, region, value):
         if region.main and not region.ignored:
             chunks = self.chunks if region.online is None else self.online_chunks.setdefault(region.online, [])
             chunks.append((region.pre, value))
 
+    def _launch_link(self, region, address, *, restricted):
+        if self.kind != 'url' or not address:
+            return
+        if region.launch:
+            (self.restricted_origins if restricted else self.external)[address] = None
+        else:
+            # Some themes omit the workaround wrapper but retain Moodle's single-link launch prompt.
+            self.possible_launches[restricted, address] = None
+
     def _link(self, raw, region, bookmark):
         if not raw or not raw.isprintable() or '\\' in raw:
             return
         try:
+            if self.kind == 'url' and bookmark and raw.startswith('ttps://youtu.be/'):
+                fixed = 'h' + raw
+                if not _timed_video(urlsplit(fixed)):
+                    return
+                raw = fixed
             link = urlsplit(urljoin(self.url.geturl(), raw))
             if link.username is not None or link.password is not None:
+                if bookmark and self.kind == 'url':
+                    self._launch_link(region, _origin(link), restricted=True)
                 return
             if (link.scheme, link.netloc.lower()) != (self.url.scheme, self.url.netloc.lower()):
-                if bookmark and (external := _external(link)):
-                    self.external[external] = None
+                if bookmark:
+                    external = _url_bookmark(link) if self.kind == 'url' else _external(link)
+                    if external:
+                        self.external[external] = None
+                    elif self.kind == 'url':
+                        self._launch_link(region, _origin(link), restricted=True)
                 return
         except ValueError:
             return
         path = unquote(link.path)
         if (not path.startswith(self.prefix) or not path.isprintable() or '\\' in path or _CREDENTIAL.search(path)
                 or re.search(r'%[\da-f]{2}', path, re.I) or any(part in ('.', '..') for part in path.split('/'))):
+            return
+        if (self.kind == 'url' and bookmark and path[len(self.prefix):] in ('course/view.php', 'enrol/index.php')
+                and re.fullmatch(r'id=[1-9]\d{0,15}', link.query)):
+            self._launch_link(region, urlunsplit(link._replace(fragment='')), restricted=False)
             return
         match = re.fullmatch(r'(?:webservice/)?pluginfile\.php/\d+/([a-z_]+)/([a-z_]+)/(.+)', path[len(self.prefix):])
         if not match or path.endswith('/'):
@@ -271,7 +356,7 @@ class _InlineFolder(_Activity):
 
 
 def _result(warning=None):
-    return {'text': '', 'online_text': '', 'files': [], 'external': [], 'recognized': False,
+    return {'text': '', 'online_text': '', 'files': [], 'external': [], 'restricted_origins': [], 'recognized': False,
             'warnings': [warning] if warning else []}
 
 
@@ -347,10 +432,15 @@ def _extract(page, html):
         value = _format(chunks)
         if value:
             online.append(value)
-    result.update(text=_format(page.chunks), online_text='\n\n'.join(online), files=list(page.files.values()),
-                  external=list(page.external), recognized=True)
+    text = _format(page.chunks)
+    if (len(page.possible_launches) == 1 and not (page.external or page.restricted_origins)
+            and re.search(r'\bclick\b[^\n]{0,300}\bto open\b', text, re.I)):
+        restricted, address = next(iter(page.possible_launches))
+        (page.restricted_origins if restricted else page.external)[address] = None
+    result.update(text=text, online_text='\n\n'.join(online), files=list(page.files.values()),
+                  external=list(page.external), restricted_origins=list(page.restricted_origins), recognized=True)
     if result['online_text']:
         result['text'] += '\n\nOnline submission\n' + result['online_text']
-    if not any((result['text'], result['files'], result['external'])):
+    if not any((result['text'], result['files'], result['external'], result['restricted_origins'])):
         result['warnings'].append('No offline content was visible in this activity.')
     return result

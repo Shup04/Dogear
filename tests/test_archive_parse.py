@@ -133,6 +133,44 @@ class ActivityTest(unittest.TestCase):
         page = '<frameset><frame src="https://university.test/public-slides"></frameset>'
         self.assertEqual(view('url', page)['external'], ['https://university.test/public-slides'])
 
+    def test_url_launch_safe_course_and_enrollment_bookmarks(self):
+        page = '''<main><a href="../../course/view.php?id=100">Unrelated link</a>
+            <div class="urlworkaround">Click <a href="../../enrol/index.php?id=9">here</a> to open the course.
+            <a href="../../course/view.php?id=7#week-1">Course</a>
+            <a href="../../enrol/index.php?id=7&amp;sesskey=PRIVATE">Login</a>
+            <a href="../../user/edit.php?id=7">Other</a><a href="../quiz/view.php?id=98">Quiz</a></div></main>'''
+        result = view('url', page)
+        self.assertEqual(result['external'], [SITE + '/enrol/index.php?id=9', SITE + '/course/view.php?id=7'])
+        self.assertFalse(result['files'])
+        self.assertFalse(result['restricted_origins'])
+        self.assertNotIn('PRIVATE', str(result))
+
+    def test_url_launch_youtube_playback_time_and_utm(self):
+        page = '''<main class="urlworkaround"><a href="https://www.youtube.com/watch?t=3m4s&amp;v=aa_bb-12345">Video</a>
+            <a href="ttps://youtu.be/aa_bb-12345?t=94">Video again</a>
+            <a href="https://university.test/readings?utm_source=tracking&amp;utm_campaign=private">Readings</a>
+            <a href="https://youtu.be/aa_bb-12345?t=bad">Invalid timestamp</a>
+            <a href="ttps://university.test/path">Unknown scheme</a></main>'''
+        result = view('url', page)
+        self.assertEqual(result['external'], ['https://www.youtube.com/watch?v=aa_bb-12345&t=3m4s',
+                         'https://www.youtube.com/watch?v=aa_bb-12345&t=94', 'https://university.test/readings'])
+        self.assertEqual(result['restricted_origins'], ['https://youtu.be'])
+
+    def test_url_launch_private_target_keeps_only_origin(self):
+        page = '''<main><a href="https://other.test/login?token=OUTSIDE">Unrelated</a><div class="urlworkaround">
+            <a href="https://files.test:8443/private/PRIVATE?e=SECRET">Open</a>
+            <a href="https://files.test:8443/private?email_id=PERSON">Open</a></div></main>'''
+        result = view('url', page)
+        self.assertEqual(result['restricted_origins'], ['https://files.test:8443'])
+        self.assertFalse(result['external'])
+        for private in ('PRIVATE', 'SECRET', 'OUTSIDE', 'PERSON'):
+            self.assertNotIn(private, str(result))
+        bare = '<main>Click <a href="https://protected.test/private?ref=PRIVATE">here</a> to open the resource.</main>'
+        self.assertEqual(view('url', bare)['restricted_origins'], ['https://protected.test'])
+        self.assertFalse(view('page', bare)['restricted_origins'])
+        hints = '<main><a href="https://protected.test/private?ref=PRIVATE">Suggested reading</a></main>'
+        self.assertFalse(view('url', hints)['restricted_origins'])
+
     def test_inline_folder_only_from_verified_course_and_target_module(self):
         url = SITE + '/course/section.php?id=9'
         prefix = '../pluginfile.php/99/mod_folder/content/0/'

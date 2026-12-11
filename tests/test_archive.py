@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -106,6 +107,7 @@ class ArchiveTests(unittest.TestCase):
         Web.replies[RESOURCE] = {"status": 302, "external_origin": "https://example.edu"}
         counts = self.run_sync()
         self.assertEqual((counts["linked"], counts["partial"], counts["files"], counts["submission_files"]), (1, 1, 0, 0))
+        self.assertEqual(counts["moodle_only_links"], 1)
         self.assertIn("no downloadable submitted work", str(archive.archive_item(self.root, self.item("My report"))["issues"]))
 
     def test_throttle_persists_and_preserves_previous_success(self):
@@ -159,6 +161,7 @@ class ArchiveTests(unittest.TestCase):
         saved = (self.root / state["files"][0]["path"]).read_text()
         self.assertIn(RESOURCE, saved)
         self.assertIn(bookmark, saved)
+        self.assertFalse(state["moodle_only_link"])
 
     def test_interrupted_transfer_cleanup_only_reclaims_known_staging_files(self):
         self.run_sync()
@@ -231,3 +234,42 @@ class ArchiveTests(unittest.TestCase):
         counts = self.run_sync(retry_incomplete=True)
         self.assertEqual(counts["partial"], 1)
         self.assertNotIn(wanted, [url for url, _ in Web.visits])
+
+    def test_url_redirect_uses_its_own_display_page_once(self):
+        url = SITE + "/mod/url/view.php?id=52"
+        display = url + "&forceview=1"
+        with edit_catalog(self.root) as (data, _):
+            source = next(i["moodle"] for i in data["items"] if i["title"] == "Slides")
+            source["details"]["type"] = "url"
+            source["url"] = url
+        Web.replies[url] = {"status": 303}
+        Web.replies[display] = {
+            "body": b'<main><div class="urlworkaround"><a href="https://publisher.test/entry?token=private">Open</a></div></main>'
+        }
+        counts = self.run_sync()
+        self.assertEqual((counts["linked"], counts["moodle_only_links"]), (1, 1))
+        self.assertEqual([addr for addr, _ in Web.visits if addr.startswith(url)], [url, display])
+        state = archive.archive_item(self.root, self.item("Slides"))
+        saved = (self.root / next(f["path"] for f in state["files"] if f["role"] == "link")).read_text()
+        self.assertIn(url, saved)
+        self.assertIn("https://publisher.test", saved)
+        self.assertNotIn("private", saved)
+        self.assertNotIn("token", saved)
+        Web.visits.clear()
+        Web.replies[display] = {"status": 303}
+        self.assertEqual(self.run_sync(recheck=True)["unavailable"], 1)
+        self.assertEqual([addr for addr, _ in Web.visits if addr.startswith(url)], [url, display])
+
+    def test_older_origin_only_bookmark_is_classified_locally(self):
+        Web.replies[RESOURCE] = {"status": 302, "external_origin": "https://example.edu"}
+        self.run_sync()
+        item = self.item("Slides")
+        path = self.root / archive.STATE / archive._manifest(item)
+        state = archive.archive_item(self.root, item)
+        del state["moodle_only_link"]
+        path.write_text(json.dumps(state))
+        Web.visits.clear()
+        self.assertEqual(archive.archive_status(self.root)["moodle_only_links"], 1)
+        self.assertEqual(self.run_sync(retry_incomplete=True)["cached"], 2)
+        self.assertTrue(archive.archive_item(self.root, item)["moodle_only_link"])
+        self.assertFalse(Web.visits)

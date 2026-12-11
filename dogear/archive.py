@@ -130,8 +130,37 @@ def archive_item(root, item):
             return None
 
 
-def _count(summary, state):
+def _legacy_moodle_link(root_fd, state, activity_url):
+    """Identify origin-only redirect fallbacks written by earlier archive versions."""
+    for file in state.get("files", []):
+        if file["role"] != "link":
+            continue
+        parts = _relative_parts(file["path"])
+        try:
+            with _walk(root_fd, parts[:-1]) as parent:
+                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                with os.fdopen(fd, encoding="utf-8") as stream:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        continue
+                    lines = stream.read(65536).splitlines()
+            redirect = any(line.startswith(("Moodle: ", "External site: ")) for line in lines)
+            for line in lines:
+                dest = urlsplit(line)
+                if (dest.scheme in ("http", "https") and dest.netloc != urlsplit(activity_url).netloc
+                        and (dest.path or not redirect)):
+                    return False
+        except (OSError, ValueError):
+            continue
+    return True
+
+
+def _count(summary, state, root_fd, activity_url):
     summary[state.get("status", "pending")] += 1
+    if state.get("status") == "linked":
+        restricted = state.get("moodle_only_link")
+        if restricted is None:
+            restricted = _legacy_moodle_link(root_fd, state, activity_url)
+        summary["moodle_only_links"] += int(restricted)
     for file in state.get("files", []):
         if file["role"] == "text":
             summary["texts"] += 1
@@ -155,7 +184,7 @@ def archive_status(root, data=None, *, include_issues=False):
     issues = []
     summary = Counter(dict.fromkeys(("eligible", "complete", "partial", "unavailable", "linked",
                                      "pending", "files", "submission_files", "feedback_files", "texts", "bytes",
-                                     "retained_activities", "blocked_until"), 0))
+                                     "retained_activities", "blocked_until", "moodle_only_links"), 0))
     summary["eligible"] = len(eligible_ids)
     summary["hidden"] = len(rows) - len(eligible_ids)
     with _workspace(root) as fd:
@@ -169,7 +198,7 @@ def archive_status(root, data=None, *, include_issues=False):
                         if state.get("files"):
                             summary["retained_activities"] += 1
                         continue
-                    _count(summary, state)
+                    _count(summary, state, fd, item["moodle"].get("url", ""))
                     if include_issues and state.get("status") in ("partial", "unavailable"):
                         issues.append({"item_id": item["id"], "course_id": item["course"], "title": item["title"],
                                        "status": state["status"], "issues": state.get("issues", [])})
@@ -349,6 +378,9 @@ class Activity:
         url = self.source["url"]
         options = {"course_id": self.course_id} if kind == "folder" else {}
         response = self.get(url, ":activity", **options)
+        if kind == "url" and response["status"] in (301, 302, 303, 307, 308) and not response.get("external_origin"):
+            # Request Moodle's own display page for this module, without following an unknown route.
+            response = self.web.get(url + "&forceview=1")
         inline = kind == "folder" and response.get("inline_folder")
         path = response.get("path")
         try:
@@ -357,6 +389,7 @@ class Activity:
                 return "complete"
             if 300 <= status < 400 and response.get("external_origin"):
                 bookmark = response.get("external_url") or response["external_origin"]
+                self.state["moodle_only_link"] = not bool(response.get("external_url"))
                 self.text(f"{bookmark}\nMoodle: {url}", "External link.txt", "link")
                 return "linked"
             if response.get("issue") == "unexpected_html":
@@ -398,8 +431,14 @@ class Activity:
             self.text(page["text"], "Activity.txt", "text")
         if page.get("online_text"):
             self.text(page["online_text"], "Online submission.txt", "online_submission")
-        if page["external"]:
-            self.text("\n".join(page["external"]), "External links.txt", "link")
+        bookmarks = list(page["external"])
+        origins = page.get("restricted_origins", []) if kind == "url" else []
+        if bookmarks or origins:
+            self.state["moodle_only_link"] = not any(urlsplit(link).netloc != urlsplit(url).netloc for link in bookmarks)
+            if origins:
+                bookmarks.append(f"Moodle: {url}")
+                bookmarks.extend(f"External site: {origin}" for origin in origins)
+            self.text("\n".join(bookmarks), "External links.txt", "link")
         downloaded = 0
         submitted = bool(page.get("online_text"))
         for file in page["files"]:
@@ -417,11 +456,11 @@ class Activity:
             self.issues.append("The file activity did not expose its original file.")
         if kind == "folder" and not downloaded:
             self.issues.append("The folder did not expose any downloadable files.")
-        if kind == "url" and not downloaded and not page["external"]:
+        if kind == "url" and not downloaded and not bookmarks:
             self.issues.append("The link activity did not expose a bookmarkable destination.")
         if self.issues:
             return "partial" if self.files or inline else "unavailable"
-        if not downloaded and page["external"] and kind in ("url", "resource"):
+        if not downloaded and bookmarks and kind in ("url", "resource"):
             return "linked"
         if downloaded or page["text"] or submitted:
             return "complete"
@@ -461,6 +500,9 @@ def archive_materials(root, site, user_id, *, recheck=False, retry_incomplete=Fa
             print(f"Checking the offline archive for {len(rows)} Moodle activities…", flush=True)
             for index, (course, item) in enumerate(rows, 1):
                 old = _read(cache, _manifest(item))
+                if old.get("status") == "linked" and "moodle_only_link" not in old:
+                    old["moodle_only_link"] = _legacy_moodle_link(fd, old, item["moodle"]["url"])
+                    _write(cache, _manifest(item), old)
                 now = time()
                 version = _source_version(item)
                 retry = retry_incomplete and old.get("status") in ("partial", "unavailable")
