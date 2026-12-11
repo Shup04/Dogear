@@ -44,7 +44,7 @@ Open a course under `~/Documents/Dogear/Moodle/`. Each activity folder includes 
 | `Work/Submitted/<assignment>/` | Copies of your submitted files and online text exposed on the assignment page |
 | `Work/` and `Notes/` | Your editable drafts and notes |
 
-Run `python3 -m dogear show "Activity title"` to see each saved path and any gaps. `moodle archive-status --issues` lists incomplete activities. External links remain bookmarks. Quiz attempts and forum discussions fall outside the material archive. Files you already saved remain available when a course disappears from Moodle.
+Run `python3 -m dogear show "Activity title"` to see each saved path and any gaps. `moodle archive-status --issues` lists incomplete activities and counts hidden items separately. Dogear reads visible folders on their own activity page or within their course section. It skips hidden activities. External links remain bookmarks. Quiz attempts and forum discussions fall outside the material archive. Files you already saved remain available when a course disappears from Moodle.
 
 Archive copies are read-only. A changed file gets a new revision beside the original. The private `.dogear-archive/` folder records paths, checksums and progress after each activity. Include its JSON files if you back up or move the workspace. A normal sync resumes after an interruption. Use `moodle sync --archive --incremental --retry-incomplete` to revisit just the incomplete activities ahead of their next scheduled check, along with anything new or due for refresh.
 

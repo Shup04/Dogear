@@ -103,6 +103,7 @@ class _Region:
     online: tuple | None = None
     pre: bool = False
     media: bool = False
+    course_main: bool = False
 
 
 class _Activity(HTMLParser):
@@ -119,6 +120,14 @@ class _Activity(HTMLParser):
         self.truncated = set()
         self.files = {}
         self.external = {}
+
+    def _scope(self, region, tag, attrs, ident, classes):
+        header = bool(classes & {'activity-header', 'page-header-headings'}) or attrs.get('data-for') == 'page-activity-header'
+        main = attrs.get('role') == 'main' or tag == 'main' or ident == 'region-main'
+        # Legacy URL/resource activities may contain only a frameset with their target.
+        frames = tag == 'frameset' and self.kind in ('url', 'resource')
+        region.main |= main or header or frames
+        self.has_main |= main or frames
 
     def _append(self, region, value):
         if region.main and not region.ignored:
@@ -170,19 +179,17 @@ class _Activity(HTMLParser):
             self.error = True
         role = a.get('role')
         region = replace(self.stack[-1], tag=tag)
+        # Moodle can initially hide the student's full submission behind a preview.
+        full_online = region.student and any(t.startswith('full_assignsubmission_onlinetext_')
+                                              and _ONLINE.fullmatch(t) for t in classes)
         if region.online and region.online[1] == 'summary' and 'expandsummaryicon' in classes:
             self.truncated.add(region.online[0])
         region.ignored |= (tag in _IGNORE_TAGS or bool(classes & _IGNORE_CLASSES)
                            or role in ('navigation', 'dialog', 'complementary')
-                           or ident in ('nav-drawer', 'page-footer') or a.get('aria-hidden') == 'true'
-                           or 'hidden' in a)
+                           or ident in ('nav-drawer', 'page-footer')
+                           or (a.get('aria-hidden') == 'true' or 'hidden' in a) and not full_online)
         if not region.ignored:
-            is_header = bool(classes & {'activity-header', 'page-header-headings'}) or a.get('data-for') == 'page-activity-header'
-            is_main = role == 'main' or tag == 'main' or ident == 'region-main'
-            # Legacy URL/resource activities may contain only a frameset with their target.
-            resource_frames = tag == 'frameset' and self.kind in ('url', 'resource')
-            region.main |= is_main or is_header or resource_frames
-            self.has_main |= is_main or resource_frames
+            self._scope(region, tag, a, ident, classes)
             region.student |= bool(classes & _STATUS)
             region.feedback |= bool(classes & (_FEEDBACK | {'attempthistory'}))
             region.pre |= tag == 'pre'
@@ -228,15 +235,53 @@ class _Activity(HTMLParser):
         self._append(region, data if region.pre else re.sub(r'\s+', ' ', data))
 
 
+class _InlineFolder(_Activity):
+    """Limit extraction from a course document to one Moodle activity card."""
+
+    def __init__(self, address, prefix, cmid, course_id):
+        super().__init__(address, 'folder', prefix)
+        self.cmid = str(cmid)
+        self.course_id = str(course_id)
+        self.course_checked = False
+        self.tree = False
+
+    def _scope(self, region, tag, attrs, ident, classes):
+        if tag == 'body':
+            course_classes = {c for c in classes if re.fullmatch(r'course-\d+', c)}
+            if course_classes:
+                self.course_checked = course_classes == {f'course-{self.course_id}'}
+                self.error |= not self.course_checked
+        region.course_main |= tag == 'main' or ident == 'region-main' or attrs.get('role') == 'main'
+        if not region.course_main:
+            return
+        module = re.fullmatch(r'module-(\d+)', ident)
+        cmid = module[1] if module else None
+        if not cmid and attrs.get('data-for') == 'cmitem':
+            cmid = attrs.get('data-id') or attrs.get('data-cmid')
+        if not cmid and ('activity' in classes or 'activity-item' in classes):
+            cmid = attrs.get('data-cmid')
+        if cmid is not None:
+            types = {c[8:] for c in classes if c.startswith('modtype_')}
+            if t := attrs.get('data-modtype'):
+                types.add(t.removeprefix('mod_'))
+            region.main = cmid == self.cmid and (not types or types == {'folder'})
+            self.has_main |= region.main
+        if region.main and (classes & {'foldertree', 'filemanager'} or ident.startswith(('folder_tree', 'foldertree'))):
+            self.tree = True
+
+
+def _result(warning=None):
+    return {'text': '', 'online_text': '', 'files': [], 'external': [], 'recognized': False,
+            'warnings': [warning] if warning else []}
+
+
 def parse_activity(html: str, url: str, kind: str) -> dict:
     """Read one ordinary Moodle activity. Never return HTML or session-bearing URLs."""
-    result = {'text': '', 'online_text': '', 'files': [], 'external': [], 'recognized': False, 'warnings': []}
     try:
         address = urlsplit(url)
         params = parse_qsl(address.query, keep_blank_values=True, strict_parsing=True)
     except ValueError:
-        result['warnings'].append('Invalid Moodle activity address.')
-        return result
+        return _result('Invalid Moodle activity address.')
     suffix = f'mod/{kind}/view.php'
     ids = [value for key, value in params if key == 'id']
     if (kind not in _RESOURCE_AREAS or address.scheme != 'https' or not address.hostname
@@ -244,9 +289,43 @@ def parse_activity(html: str, url: str, kind: str) -> dict:
             or len(ids) != 1 or not re.fullmatch(r'[1-9]\d*', ids[0])
             or any(key != 'id' and (key not in ('redirect', 'forceview') or value not in ('0', '1'))
                    for key, value in params)):
-        result['warnings'].append('Unsupported student activity address.')
-        return result
+        return _result('Unsupported student activity address.')
     page = _Activity(address, kind, address.path[:-len(suffix)])
+    return _extract(page, html)
+
+
+def parse_inline_folder(html: str, course_url: str, cmid: int, *, course_id: int | None = None) -> dict:
+    """Read only the requested folder after Moodle redirects to its course or section."""
+    try:
+        address = urlsplit(course_url)
+        params = parse_qsl(address.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return _result('Invalid inline folder address.')
+    route = re.fullmatch(r'(.*/)course/(view|section)\.php', address.path)
+    ids = [value for key, value in params if key == 'id']
+    if (address.scheme != 'https' or not address.hostname or address.username is not None or not route
+            or type(cmid) is not int or cmid < 1 or len(ids) != 1 or not re.fullmatch(r'[1-9]\d*', ids[0])
+            or any(k not in ('id', 'section', 'sectionid') or not re.fullmatch(r'\d+', v) for k, v in params)):
+        return _result('Unsupported inline folder address.')
+    section = route[2] == 'section'
+    if course_id is None and not section:
+        course_id = int(ids[0])
+    if type(course_id) is not int or course_id < 1 or not section and ids[0] != str(course_id):
+        return _result('The inline folder course could not be verified.')
+    page = _InlineFolder(address, route[1], cmid, course_id)
+    result = _extract(page, html)
+    if (section and not page.course_checked) or page.error:
+        return _result('The inline folder course could not be verified.')
+    if not page.has_main:
+        return _result('The requested folder was not visible on this course page.')
+    if result['recognized'] and not any('/mod_folder/content/' in f['url'] for f in result['files']):
+        result['warnings'].append('The inline folder file tree was empty.' if page.tree
+                                  else 'Moodle did not render the inline folder file tree.')
+    return result
+
+
+def _extract(page, html):
+    result = _result()
     try:
         page.feed(html)
         page.close()

@@ -189,3 +189,45 @@ class ArchiveTests(unittest.TestCase):
         Web.replies[source["url"]] = {"body": b"<main>Engineering videos</main>"}
         result = self.run_sync()
         self.assertEqual((result["linked"], result["partial"]), (0, 1))
+
+    def test_hidden_activities_skip_normal_sync_and_manual_retries(self):
+        self.run_sync()
+        with edit_catalog(self.root) as (data, _):
+            next(i for i in data["items"] if i["title"] == "Slides")["moodle"]["details"]["visible"] = False
+        Web.visits.clear()
+        counts = self.run_sync(recheck=True, retry_incomplete=True)
+        self.assertEqual((counts["eligible"], counts["hidden"], counts["retained_activities"]), (1, 1, 1))
+        self.assertNotIn(RESOURCE, [url for url, _ in Web.visits])
+
+    def test_inline_folder_only_saves_its_own_files(self):
+        folder = SITE + "/mod/folder/view.php?id=52"
+        section = SITE + "/course/view.php?id=10"
+        wanted = SITE + "/pluginfile.php/888/mod_folder/content/0/slides.pdf"
+        other = SITE + "/pluginfile.php/777/mod_folder/content/0/other.pdf"
+        with edit_catalog(self.root) as (data, _):
+            source = next(i["moodle"] for i in data["items"] if i["title"] == "Slides")
+            source["details"]["type"] = "folder"
+            source["url"] = folder
+        contents = f"""
+            <body id="page-course-view-topics" class="course-10"><main>
+              <li id="module-67" class="activity folder modtype_folder"><div class="foldertree">
+                <a href="{other}">other.pdf</a></div></li>
+              <li id="module-52" class="activity folder modtype_folder"><div class="foldertree">
+                <a href="{wanted}">slides.pdf</a></div></li>
+            </main></body>
+        """.encode()
+        Web.replies[folder] = {"inline_folder": True, "url": section, "body": contents}
+        Web.replies[wanted] = {"mime": "application/pdf", "body": b"lecture"}
+        result = self.run_sync()
+        self.assertEqual((result["complete"], result["files"]), (2, 2))
+        self.assertIn((folder, {"course_id": 10}), Web.visits)
+        self.assertNotIn(other, [url for url, _ in Web.visits])
+        Web.visits.clear()
+        self.assertEqual(self.run_sync(retry_incomplete=True)["cached"], 2)
+        self.assertFalse(Web.visits)
+        Web.replies[folder]["body"] = contents.replace(b'id="module-52"', b'id="module-82"')
+        with edit_catalog(self.root) as (data, _):
+            next(i for i in data["items"] if i["title"] == "Slides")["moodle"]["details"]["description"] = "Updated"
+        counts = self.run_sync(retry_incomplete=True)
+        self.assertEqual(counts["partial"], 1)
+        self.assertNotIn(wanted, [url for url, _ in Web.visits])

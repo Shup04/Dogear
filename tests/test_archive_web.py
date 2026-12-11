@@ -31,7 +31,7 @@ class ArchiveWebTests(unittest.TestCase):
         """)
         hook = dist / "fixture.mjs"
         hook.write_text("""
-            let signedIn = true;
+            let signedIn = true, sectionsRead = 0;
             globalThis.fetch = async (url, options) => {
                 if (url.origin !== 'https://school.test') throw Error('external request');
                 if (options.method !== 'GET' || options.headers.Cookie !== 'synthetic'
@@ -64,7 +64,21 @@ class ArchiveWebTests(unittest.TestCase):
                         ETag:'"sample"'
                     }});
                 }
+                if (url.pathname.startsWith('/course/')) {
+                    if (url.pathname === '/course/view.php' && url.search !== '?id=99&section=2')
+                        throw Error('unexpected course URL');
+                    if (options.headers['If-None-Match']) throw Error('used folder condition for section');
+                    const course = url.search === '?id=101' ? 101 : 99;
+                    return new Response('<body class="other course-' + course + '">Read ' + ++sectionsRead + '</body>',
+                        {headers:{'Content-Type':'text/html'}});
+                }
                 switch (url.searchParams.get('id')) {
+                    case '41':
+                    case '42': return Response.redirect('https://school.test/course/section.php?id=80#section-2', 303);
+                    case '43': return Response.redirect('https://school.test/course/view.php?id=99&section=2', 303);
+                    case '44': return Response.redirect('https://school.test/course/view.php?id=66', 303);
+                    case '45': return Response.redirect('https://school.test/course/section.php?id=101', 303);
+                    case '46': return Response.redirect('https://school.test/course/view.php?id=99&edit=1', 303);
                     case '1': return Response.redirect('https://school.test/pluginfile.php/3/mod_resource/content/1/file.pdf');
                     case '2': return Response.redirect('https://outside.test/calendar?token=discard');
                     case '7': return Response.redirect('https://outside.test/lesson/ohms-law#intro');
@@ -132,6 +146,29 @@ class ArchiveWebTests(unittest.TestCase):
         with ArchiveWeb(self.site, 12, self.stage) as web:
             with self.assertRaises(MoodleLoginRequired):
                 web.get(self.site + "/mod/resource/view.php?id=9")
+        self.assertEqual(list(self.stage.iterdir()), [])
+
+    def test_inline_folder_section_reuse_and_course_binding(self):
+        folder = self.site + "/mod/folder/view.php?id="
+        with ArchiveWeb(self.site, 12, self.stage) as web:
+            for cmid in ("41", "42"):
+                result = web.get(folder + cmid, course_id=99, etag='"folder"')
+                self.assertTrue(result["inline_folder"])
+                self.assertEqual(result["url"], self.site + "/course/section.php?id=80")
+                self.assertIn("Read 1", result["path"].read_text())
+                result["path"].unlink()
+            direct = web.get(folder + "43", course_id=99)
+            self.assertIn("Read 2", direct["path"].read_text())
+            direct["path"].unlink()
+            with self.assertRaises(ValueError):
+                web.get(folder + "45", course_id=99)
+            for cmid in ("44", "46"):
+                result = web.get(folder + cmid, course_id=99)
+                self.assertEqual((result["status"], result["path"]), (303, None))
+            self.assertIsNone(web.get(folder + "41")["path"])
+            for address in (self.site + "/course/section.php?id=80", self.site + "/mod/url/view.php?id=41"):
+                with self.assertRaises(ValueError):
+                    web.get(address, course_id=99)
         self.assertEqual(list(self.stage.iterdir()), [])
 
     def test_attachment_challenges_and_html_payloads(self):

@@ -117,9 +117,10 @@ class ArchiveWeb:
             raise ValueError("This link is outside the supported Moodle material and attachment pages.")
         return reply
 
-    def get(self, url, *, etag=None, modified=None):
+    def get(self, url, *, etag=None, modified=None, course_id=None):
+        """An expected course ID permits a folder's direct redirect to its inline course section."""
         with self._request_lock:
-            result = self._call({"url": url, "etag": etag, "modified": modified})
+            result = self._call({"url": url, "etag": etag, "modified": modified, "course_id": course_id})
         candidate = result.pop("bookmark", None)
         if candidate:
             link = _external(urlsplit(candidate))

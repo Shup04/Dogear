@@ -1,6 +1,6 @@
 // Read-only Moodle material downloads. Authentication stays in this subprocess.
 import { randomUUID } from 'node:crypto';
-import { open, statfs, unlink } from 'node:fs/promises';
+import { link, open, statfs, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 const reserve = 1024 ** 3;
 const step = 16 * 1024 ** 2;
+const sectionLimit = 32 * 1024 ** 2;
 const materials = /^(?:mod\/(?:resource|assign|folder|page|url)\/view\.php)$/;
 const attachments = /^(?:webservice\/)?pluginfile\.php\/[1-9]\d*\/[^/]+\/.+/;
 const safeEtag = /^(?:W\/)?"[!#-~]{0,256}"$/;
@@ -46,6 +47,33 @@ function allowURL(input, site) {
     }
     url.hash = '';
     return url;
+}
+
+// Course pages are only readable via a redirect originating at the requested folder.
+function folderSection(location, site, courseId) {
+    if (location.origin !== site.origin || location.username || location.password) return null;
+    const base = site.pathname.replace(/\/$/, '') + '/course/';
+    const course = location.pathname === base + 'view.php';
+    if (!course && location.pathname !== base + 'section.php') return null;
+    const params = location.searchParams;
+    const id = params.get('id');
+    if (!/^[1-9]\d{0,15}$/.test(id ?? '') || (course && id !== String(courseId))) return null;
+    const seen = new Set();
+    for (const [key, value] of params) {
+        if (seen.has(key)) return null;
+        if (key !== 'id' && (!course || !['section', 'sectionid'].includes(key) || !/^\d{1,16}$/.test(value)))
+            return null;
+        seen.add(key);
+    }
+    if (seen.has('section') && seen.has('sectionid')) return null;
+    location.hash = '';
+    return location;
+}
+
+async function sectionCopy(folder, saved) {
+    const path = 'read-' + randomUUID();
+    await link(join(folder, saved.path), join(folder, path));
+    return {...saved, path};
 }
 
 function httpDate(value) {
@@ -92,8 +120,12 @@ function loginPage(markup) {
             && /<form\b[^>]*(?:id=["'](?:login|signin|loginform)["']|action=["'][^"']*\b(?:login|signin|authenticate)\b)/i.test(markup));
 }
 
-async function stage(response, folder, result, attachment) {
+async function stage(response, folder, result, attachment, sectionCourse) {
     const size = Number(response.headers.get('content-length') || 0);
+    if (sectionCourse && size > sectionLimit) {
+        await response.body?.cancel();
+        throw new FetchFailure('unsupported');
+    }
     await availableSpace(folder, Math.max(0, size));
     const name = 'read-' + randomUUID();
     const path = join(folder, name);
@@ -104,6 +136,7 @@ async function stage(response, folder, result, attachment) {
         for await (const chunk of response.body) {
             if (length < 256 * 1024) head.push(chunk.subarray(0, 256 * 1024 - length));
             length += chunk.length;
+            if (sectionCourse && length > sectionLimit) throw new FetchFailure('unsupported');
             sinceCheck += chunk.length;
             if (sinceCheck >= step) {
                 await availableSpace(folder, step);
@@ -119,15 +152,21 @@ async function stage(response, folder, result, attachment) {
         const markup = Buffer.concat(head).toString('utf8');
         const html = ['text/html', 'application/xhtml+xml'].includes(result.mime)
             || /^\s*(?:<!doctype\s+html\b|<(?:html|head|body|title|form|div|p)\b)/i.test(markup);
-        if (html) {
-            if (loginPage(markup)) throw new FetchFailure('login');
-            if (attachment) {
-                const names = [result.name, decodeURIComponent(new URL(result.url).pathname.split('/').at(-1))];
-                const errorPage = /<(?:body|p|div)\b[^>]*(?:id=["']page-error\b|class=["'][^"']*\berrormessage\b)/i.test(markup);
-                if (errorPage || names.some(n => n && /\.[^./]+$/.test(n) && !/\.x?html?$/i.test(n))) {
-                    await unlink(path);
-                    return null;
-                }
+        if (html && loginPage(markup)) throw new FetchFailure('login');
+        if (sectionCourse) {
+            const classes = /<body\b[^>]*?\sclass\s*=\s*(["'])(.*?)\1/is.exec(markup)?.[2] || '';
+            const courses = classes.split(/\s+/).filter(tag => /^course-\d+$/.test(tag));
+            // section.php identifies a section rather than a course in its URL.
+            const needsCourseClass = courses.length > 0 || result.url.includes('/course/section.php?');
+            if (!html || (needsCourseClass && (courses.length !== 1 || courses[0] !== 'course-' + sectionCourse)))
+                throw new FetchFailure('unsupported');
+        }
+        if (html && attachment) {
+            const names = [result.name, decodeURIComponent(new URL(result.url).pathname.split('/').at(-1))];
+            const errorPage = /<(?:body|p|div)\b[^>]*(?:id=["']page-error\b|class=["'][^"']*\berrormessage\b)/i.test(markup);
+            if (errorPage || names.some(n => n && /\.[^./]+$/.test(n) && !/\.x?html?$/i.test(n))) {
+                await unlink(path);
+                return null;
             }
         }
         await file.sync();
@@ -156,6 +195,11 @@ async function readMaterial(state, request, folder) {
     if (state.retryUntil > Date.now())
         throw new FetchFailure('retry', state.retryStatus, Math.ceil((state.retryUntil - Date.now()) / 1000));
     let url = allowURL(request.url, state.site);
+    const courseId = request.course_id;
+    if (courseId != null && (!Number.isSafeInteger(courseId) || courseId <= 0 ||
+            url.pathname !== state.site.pathname.replace(/\/$/, '') + '/mod/folder/view.php'))
+        throw new FetchFailure('unsupported');
+    let sectionKey;
     const headers = {Cookie: state.cookie, 'Accept-Encoding': 'identity'};
     if (safeEtag.test(request.etag || '')) headers['If-None-Match'] = request.etag;
     const modified = httpDate(request.modified);
@@ -163,6 +207,7 @@ async function readMaterial(state, request, folder) {
     const signal = AbortSignal.timeout(300000);
 
     for (let hop = 0; hop <= 6; ++hop) {
+        if (sectionKey && state.sections.has(sectionKey)) return sectionCopy(folder, state.sections.get(sectionKey));
         const res = await pacedFetch(state, url, {method: 'GET', headers, redirect: 'manual', signal});
         const status = res.status;
         const mime = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -179,6 +224,20 @@ async function readMaterial(state, request, folder) {
             const location = new URL(to, url);
             if (location.origin === state.site.origin && /\/(?:login|auth)\//.test(location.pathname))
                 throw new FetchFailure('login');
+            if (courseId && (hop === 0 || sectionKey)) {
+                const target = folderSection(location, state.site, courseId);
+                if (target) {
+                    url = target;
+                    sectionKey = courseId + ' ' + target.href;
+                    delete headers['If-None-Match'];
+                    delete headers['If-Modified-Since'];
+                    continue;
+                }
+                if (sectionKey) {
+                    await state.verify();
+                    return result;
+                }
+            }
             if (location.origin !== state.site.origin) {
                 if (location.protocol === 'https:' || location.protocol === 'http:') {
                     // URL and File activities can legitimately point elsewhere, including to services
@@ -213,7 +272,19 @@ async function readMaterial(state, request, folder) {
             await res.body?.cancel();
             return result;
         }
-        result.path = await stage(res, folder, result, url.pathname.includes('/pluginfile.php/'));
+        result.path = await stage(res, folder, result, url.pathname.includes('/pluginfile.php/'), sectionKey && courseId);
+        if (sectionKey) {
+            result.inline_folder = true;
+            // Multiple visible folders can share a course section. Keep a few private copies
+            // for this session; callers unlink their own independent directory entries.
+            if (state.sections.size === 8) {
+                const [key, old] = state.sections.entries().next().value;
+                await unlink(join(folder, old.path));
+                state.sections.delete(key);
+            }
+            state.sections.set(sectionKey, result);
+            return sectionCopy(folder, result);
+        }
         if (result.path === null) {
             await state.verify();
             result.issue = 'unexpected_html';
@@ -232,7 +303,7 @@ async function authenticate(dist, request) {
     const saved = await resolveSite(request.site).catch(() => { throw new FetchFailure('login'); });
     if (!saved.session || saved.url !== request.site) throw new FetchFailure('login');
     const cookie = saved.session.cookie;
-    const state = {site, cookie, lastRequest: 0, retryUntil: 0, retryStatus: 0};
+    const state = {site, cookie, lastRequest: 0, retryUntil: 0, retryStatus: 0, sections: new Map()};
     // The connector's default HTTP error discards Retry-After on this first read.
     setMoodleTransport(async (url, init) => {
         if (String(url) !== request.site + '/user/preferences.php' || (init.method ?? 'GET') !== 'GET')
@@ -284,3 +355,4 @@ for await (const line of createInterface({input: process.stdin, crlfDelay: Infin
         console.log(JSON.stringify(reply));
     }
 }
+for (const page of state?.sections.values() || []) await unlink(join(folder, page.path)).catch(() => {});

@@ -1,6 +1,6 @@
 import unittest
 
-from dogear.archive_parse import parse_activity
+from dogear.archive_parse import parse_activity, parse_inline_folder
 
 
 SITE = 'https://campus.test/learn'
@@ -18,7 +18,7 @@ class ActivityTest(unittest.TestCase):
             <a href="{files}mod_assign/introattachment/0/work%20sheet.pdf?forcedownload=1">Worksheet</a></div></div>
             <main><div class="submissionstatustable"><table><tr><th>Submission status</th><td>Submitted for grading</td></tr></table>
             <div class="summary_assignsubmission_onlinetext_27">250 words. Truncated…</div>
-            <div class="hidefull full_assignsubmission_onlinetext_27"><p>My proof &lt; y.</p><p>The end.</p></div>
+            <div hidden aria-hidden="true" class="hidefull full_assignsubmission_onlinetext_27"><p>My proof &lt; y.</p><p>The end.</p></div>
             <a href="{files}assignsubmission_file/submission_files/27/report.pdf">report.pdf</a></div>
             <div class="feedback"><p>Good work</p><a href="{files}assignfeedback_file/feedback_files/12/mark.pdf">Mark</a></div>
             <img src="{files}user/icon/theme/f1"><script>sesskey='sensitive'</script>
@@ -132,3 +132,45 @@ class ActivityTest(unittest.TestCase):
     def test_url_frameset_bookmarks_external_target(self):
         page = '<frameset><frame src="https://university.test/public-slides"></frameset>'
         self.assertEqual(view('url', page)['external'], ['https://university.test/public-slides'])
+
+    def test_inline_folder_only_from_verified_course_and_target_module(self):
+        url = SITE + '/course/section.php?id=9'
+        prefix = '../pluginfile.php/99/mod_folder/content/0/'
+        page = f'''<body id="page-course-section" class="course-17"><nav><li id="module-23">
+            <a href="{prefix}nav.pdf">Navigation</a></li></nav><main><h1>Course title</h1>
+            <li id="module-12" class="activity modtype_folder"><a href="{prefix}sibling.pdf">Sibling</a></li>
+            <li id="module-23" class="activity modtype_folder" data-for="cmitem" data-id="23"><h3>Study notes</h3>
+              <div id="folder_tree0"><a href="{prefix}week1/study.pdf">Lecture notes</a></div>
+              <img src="../pluginfile.php/99/user/icon/theme/f1">
+              <a href="../pluginfile.php/99/assignsubmission_file/submission_files/123/report.pdf">Submission</a>
+            </li><li data-for="cmitem" data-id="50"><a href="{prefix}neighbor.pdf">Neighbor</a></li>
+            </main></body>'''
+        result = parse_inline_folder(page, url, 23, course_id=17)
+        self.assertTrue(result['recognized'])
+        self.assertFalse(result['warnings'])
+        self.assertEqual(result['files'], [{'url': SITE + '/pluginfile.php/99/mod_folder/content/0/week1/study.pdf',
+                                            'name': 'study.pdf', 'role': 'resource'}])
+        self.assertIn('Study notes', result['text'])
+        for name in ['Course title', 'Sibling', 'Neighbor', 'Navigation']:
+            self.assertNotIn(name, result['text'])
+        for wrong in [None, 8]:
+            result = parse_inline_folder(page, url, 23, course_id=wrong)
+            self.assertFalse(result['recognized'])
+            self.assertFalse(result['files'])
+
+    def test_inline_folder_absent_unrendered_and_empty(self):
+        url = SITE + '/course/view.php?id=17&section=3'
+        for case, body, recognized, issue in [
+            ('absent', '<li id="module-81">Neighbor</li>', False, 'not visible'),
+            ('wrong type', '<li id="module-23" class="modtype_assign">Homework</li>', False, 'not visible'),
+            ('missing tree', '<li class="activity-item" data-modtype="folder" data-cmid="23">Downloads</li>',
+             True, 'did not render'),
+            ('empty tree', '<li data-for="cmitem" data-id="23"><div class="foldertree"></div></li>',
+             True, 'empty'),
+        ]:
+            with self.subTest(case=case):
+                result = parse_inline_folder(f'<main>{body}</main>', url, 23, course_id=17)
+                self.assertEqual(result['recognized'], recognized)
+                self.assertIn(issue, ' '.join(result['warnings']))
+                self.assertFalse(result['files'])
+        self.assertFalse(parse_inline_folder('<main></main>', url, 23, course_id=8)['recognized'])

@@ -18,7 +18,7 @@ from time import time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from .archive_parse import parse_activity
+from . import archive_parse
 from .archive_web import ArchiveRetryLater, ArchiveStorageError, ArchiveWeb
 from .moodle_client import MoodleConnectionError, MoodleLoginRequired
 from .workspace import _relative_parts, _walk, _workspace, read_catalog
@@ -82,13 +82,16 @@ def _discard_interrupted_staging(cache):
             os.rmdir(name, dir_fd=cache)
 
 
-def _eligible(data):
+def _eligible(data, *, include_hidden=False):
     courses = {c["id"]: c for c in data["courses"] if c.get("moodle", {}).get("enrolled")}
     rows = []
     for item in data["items"]:
         remote = item.get("moodle", {})
         course = courses.get(item["course"])
-        if course and remote.get("last_seen") == course["moodle"]["last_seen"] and remote["details"].get("type") in KINDS:
+        if not course or remote.get("last_seen") != course["moodle"]["last_seen"]:
+            continue
+        details = remote["details"]
+        if details.get("type") in KINDS and (include_hidden or details.get("visible") is not False):
             rows.append((course, item))
     # Save the student's own work first on a new or interrupted archive.
     rows.sort(key=lambda pair: not pair[1]["moodle"]["details"].get("submitted", False))
@@ -147,13 +150,14 @@ def _count(summary, state):
 def archive_status(root, data=None, *, include_issues=False):
     if data is None:
         data = read_catalog(root)
-    rows = _eligible(data)
-    eligible_ids = {item["id"] for _, item in rows}
+    rows = _eligible(data, include_hidden=True)
+    eligible_ids = {item["id"] for _, item in rows if item["moodle"]["details"].get("visible") is not False}
     issues = []
     summary = Counter(dict.fromkeys(("eligible", "complete", "partial", "unavailable", "linked",
                                      "pending", "files", "submission_files", "feedback_files", "texts", "bytes",
                                      "retained_activities", "blocked_until"), 0))
-    summary["eligible"] = len(rows)
+    summary["eligible"] = len(eligible_ids)
+    summary["hidden"] = len(rows) - len(eligible_ids)
     with _workspace(root) as fd:
         try:
             with _walk(fd, (STATE,)) as cache:
@@ -171,7 +175,7 @@ def archive_status(root, data=None, *, include_issues=False):
                                        "status": state["status"], "issues": state.get("issues", [])})
                 summary["blocked_until"] = _read(cache, "backoff.json").get("until", 0)
         except FileNotFoundError:
-            summary["pending"] = len(rows)
+            summary["pending"] = len(eligible_ids)
     return dict(summary, issues=issues) if include_issues else dict(summary)
 
 
@@ -263,9 +267,9 @@ def _interval(course, item, now):
 
 
 def _current(root_fd, old, version, now, kind):
-    if (kind == "url" and old.get("status") == "complete"
+    if (kind in ("url", "folder") and old.get("status") == "complete"
             and all(f["role"] == "text" for f in old.get("files", []))):
-        # Revisit earlier URL snapshots whose only saved content was a heading.
+        # Revisit older snapshots whose only saved content was a heading.
         return False
     return (old.get("version") == version and now < old.get("next_check", 0)
             and (old.get("status") != "linked" or old.get("bookmark_checked"))
@@ -277,10 +281,12 @@ class Activity:
         self.root_fd, self.web, self.staging = root_fd, web, Path(staging)
         self.item, self.source, self.state = item, item["moodle"], state
         self.course = Path(course["path"])
+        self.course_id = course["moodle"]["id"]
         # Leave filenames stable if the instructor renames the activity.
         cmid = self.source["key"].removeprefix("cm:")
         if not re.fullmatch(r"[0-9]+", cmid):
             raise ValueError("Invalid Moodle activity ID.")
+        self.cmid = int(cmid)
         self.folder = state.setdefault("folder", f"{_name(item['title'], 'Activity')} [{cmid}]")
         if self.folder != Path(self.folder).name or self.folder.startswith("."):
             raise ValueError("Invalid archive folder.")
@@ -309,11 +315,11 @@ class Activity:
         finally:
             stage.unlink(missing_ok=True)
 
-    def get(self, url, key):
+    def get(self, url, key, **options):
         prev = self.files.get(key)
         if prev and (prev.get("etag") or prev.get("modified")) and _intact(self.root_fd, prev, verify=True):
-            return self.web.get(url, etag=prev.get("etag"), modified=prev.get("modified"))
-        return self.web.get(url)
+            options.update(etag=prev.get("etag"), modified=prev.get("modified"))
+        return self.web.get(url, **options)
 
     def file(self, file):
         key = file["role"] + ":" + file["url"]
@@ -341,7 +347,9 @@ class Activity:
     def visit(self):
         kind = self.source["details"]["type"]
         url = self.source["url"]
-        response = self.get(url, ":activity")
+        options = {"course_id": self.course_id} if kind == "folder" else {}
+        response = self.get(url, ":activity", **options)
+        inline = kind == "folder" and response.get("inline_folder")
         path = response.get("path")
         try:
             status = response["status"]
@@ -358,6 +366,9 @@ class Activity:
                 self.issues.append(f"Activity returned HTTP {status}.")
                 return "unavailable"
             mime = (response.get("mime") or "").partition(";")[0].lower()
+            if inline and mime not in ("text/html", "application/xhtml+xml"):
+                self.issues.append("Moodle did not return an HTML page for the inline folder.")
+                return "partial"
             if mime not in ("text/html", "application/xhtml+xml") or "/pluginfile.php/" in urlsplit(response["url"]).path:
                 if _attachment_page(response):
                     self.issues.append("Moodle returned a web page in place of the original file.")
@@ -370,7 +381,11 @@ class Activity:
             if Path(path).stat().st_size > 32 * 1024 * 1024:
                 self.issues.append("Activity HTML exceeds the parser limit.")
                 return "unavailable"
-            page = parse_activity(Path(path).read_text(encoding="utf-8", errors="replace"), response["url"], kind)
+            html = Path(path).read_text(encoding="utf-8", errors="replace")
+            if inline:
+                page = archive_parse.parse_inline_folder(html, response["url"], self.cmid, course_id=self.course_id)
+            else:
+                page = archive_parse.parse_activity(html, response["url"], kind)
         finally:
             if path:
                 Path(path).unlink(missing_ok=True)
@@ -378,7 +393,7 @@ class Activity:
         self.issues.extend(page["warnings"])
         if not page["recognized"]:
             self.issues.append("Moodle returned an unrecognized activity page.")
-            return "unavailable"
+            return "partial" if inline else "unavailable"
         if page["text"]:
             self.text(page["text"], "Activity.txt", "text")
         if page.get("online_text"):
@@ -400,10 +415,12 @@ class Activity:
             self.issues.append("Moodle reports a submission but no downloadable submitted work was visible.")
         if kind == "resource" and not downloaded and not page["external"]:
             self.issues.append("The file activity did not expose its original file.")
+        if kind == "folder" and not downloaded:
+            self.issues.append("The folder did not expose any downloadable files.")
         if kind == "url" and not downloaded and not page["external"]:
             self.issues.append("The link activity did not expose a bookmarkable destination.")
         if self.issues:
-            return "partial" if self.files else "unavailable"
+            return "partial" if self.files or inline else "unavailable"
         if not downloaded and page["external"] and kind in ("url", "resource"):
             return "linked"
         if downloaded or page["text"] or submitted:
