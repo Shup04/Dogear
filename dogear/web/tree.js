@@ -379,6 +379,10 @@ export function renderTree() {
         ['connections','Review connections','GitFork']]) {
         const open=key==='asides'?()=>S.linkLectures(nowCourse()):()=>S.collection(key,name,symbol)
         const b=button(symbol,name,open,name,S.current?.key===key?'chosen':'')
+        if(key==='asides'&&S.data.recorder){
+            b.title='Record or link a lecture'
+            b.append(el('small','badge','Record'))
+        }
         if (count) b.append(el('small','badge',String(count)))
         lists.append(b)
     }

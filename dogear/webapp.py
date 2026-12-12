@@ -153,8 +153,10 @@ class WorkspaceServer(ThreadingHTTPServer):
     def action(self, name, args, *, emit=None):
         root = self.root
         if name == "index":
+            from .asides_control import find as find_recorder
             from .chat import find_codex
             return {**library.index(root), "ai": bool(self.local_ai), "codex": bool(find_codex()),
+                    "recorder": bool(find_recorder()),
                     "key": sha256(str(root).encode()).hexdigest()[:16]}
         if name == "course":
             with edit_catalog(root) as (data, _):

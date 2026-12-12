@@ -9,7 +9,8 @@ import assert from 'node:assert/strict'
 
 const temp=await mkdtemp(join(tmpdir(),'dogear-vault-'))
 const root=join(temp,'Dogear'), vault=join(temp,'Lecture Asides')
-const env={...process.env,LECTURE_ASIDES_VAULT:vault}
+const python=execFileSync('python3',['-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim()
+const env={HOME:temp,PATH:temp,LANG:'C.UTF-8',LECTURE_ASIDES_VAULT:vault}
 const command=['-m','dogear','--workspace',root]
 const key='2027-01-14-audio-00000001'
 const title='Orbital mechanics'
@@ -46,9 +47,9 @@ try {
     const extra=join(vault,'Notes','extra.md')
     await writeFile(extra,'# Monday afternoon — Notes\n\n2027-01-15\n\nA second lecture.')
     for(const args of [['init'],['course','Winter','PHYS 101']]){
-        execFileSync('python3',[...command,...args],{env})
+        execFileSync(python,[...command,...args],{env})
     }
-    server=spawn('python3',[...command,'web','--no-open','--port','0'],{env,stdio:['ignore','pipe','inherit']})
+    server=spawn(python,[...command,'web','--no-open','--port','0'],{env,stdio:['ignore','pipe','inherit']})
     const url=await new Promise((resolve,reject)=>{
         server.stdout.once('data',s=>resolve(String(s).match(/http:\/\/127\.0\.0\.1:\d+\//)[0]))
         server.once('exit',()=>reject(Error('Dogear did not start')))
@@ -69,6 +70,7 @@ try {
     await page.goto(url)
     await btn('Lecture Asides').click()
     await btn('Link '+title,modal).waitFor()
+    assert.equal(await btn('Start recording',modal).count(),0)
     assert.equal((await catalog()).items.length,0)
     await shot('picker')
     await modal.getByRole('searchbox').fill('no results')
@@ -201,8 +203,96 @@ try {
     assert.equal((await catalog()).items.find(i=>i.asides).id,item.id)
     assert.deepEqual(await readFile(recording),sound)
     assert.match(await readFile(locations('Notes'),'utf8'),/A new statement/)
+
+    // Install a disposable controller. No browser or host microphone is opened.
+    await btn('Close',modal).click()
+    const bin=join(temp,'.local','bin')
+    await mkdir(bin,{recursive:true})
+    await writeFile(join(bin,'lecture-asides-control'),`#!${python}
+import json, os, sys
+from pathlib import Path
+vault=Path(os.environ["LECTURE_ASIDES_VAULT"])
+assert vault.parent == Path.home()
+if sys.argv[1:] == ["web", "--no-open", "--ensure"]:
+    print("http://127.0.0.1:7843/")
+    sys.exit()
+assert sys.argv[1]=="control"
+op=sys.argv[2]
+data=json.load(sys.stdin)
+file=vault/"control.json"
+state=dict(recording=False, interrupted=False, id=None, title="", course="", elapsed=0, marks=0)
+if file.exists(): state=json.loads(file.read_text())
+if op=="start":
+    assert not state["recording"]
+    state.update(data, recording=True, id="recorded", elapsed=65)
+    folder=vault/".lecture-asides"/state["id"]
+    folder.mkdir()
+    (folder/"lecture.json").write_text(json.dumps(dict(data, created="2027-01-16")))
+elif op in ("mark","stop"):
+    assert state["id"] and data=={"id":state["id"]}
+    if op=="mark": state["marks"]+=1
+    else: state.update(recording=False, interrupted=False)
+else: assert op=="status"
+if op!="status":
+    if op=="stop": file.unlink()
+    else: file.write_text(json.dumps(state))
+print(json.dumps(state))
+`,{mode:0o700})
+    execFileSync(python,[...command,'course','Winter','STAT 201'],{env})
+    const course=(await catalog()).courses.find(c=>c.code==='STAT 201')
+    await page.setViewportSize({width:1250,height:800})
+    await page.locator('#refresh').click()
+    await page.locator('#collections').getByText('Record',{exact:true}).waitFor()
+    await btn('Lecture Asides').click()
+    await modal.getByLabel('Dogear course').selectOption(course.id)
+    await modal.getByLabel('Lecture title').fill('Nested samples')
+    await shot('record')
+    assert.equal((await catalog()).items.filter(i=>i.asides==='recorded').length,0)
+    await btn('Start recording',modal).click()
+    await btn('Add bookmark',modal).click()
+    await modal.getByText(/1 bookmark$/).waitFor()
+    const created=(await catalog()).items.filter(i=>i.asides==='recorded')
+    assert.equal(created.length,1)
+    assert.equal(created[0].course,course.id)
+    await modal.getByText('Nested samples · STAT 201').waitFor()
+    await shot('capturing')
+    await btn('Close',modal).click()
+    await page.setViewportSize({width:390,height:820})
+    await btn('Recording controls').click()
+    assert.equal(await modal.getByLabel('Dogear course').inputValue(),course.id)
+    await modal.getByText(/1 bookmark$/).waitFor()
+    await btn('Open Nested samples',modal).waitFor()
+    await shot('record-mobile')
+    await btn('Stop recording',modal).click()
+    await modal.getByText('Saved · Nested samples').waitFor()
+    await btn('Open Nested samples',modal).waitFor()
+    await shot('saved-mobile')
+    assert.equal(await modal.evaluate(d=>d.clientWidth>=d.scrollWidth),true)
+    assert.ok(await modal.locator('[role=status] button span').evaluate(s=>s.scrollWidth<=s.clientWidth))
+    await page.context().route('http://127.0.0.1:7843/**',route=>route.fulfill({body:'Local app'}))
+    const opened=page.waitForEvent('popup')
+    await btn('Open in Lecture Asides',modal.getByRole('status')).click()
+    const app=await opened
+    await app.waitForURL('http://127.0.0.1:7843/#lecture=recorded',{timeout:4000})
+    assert.equal(await app.evaluate(()=>window.opener),null)
+    await app.close()
+    assert.equal(await btn('Recording controls').count(),0)
+    // Another surface can start and stop a capture without changing course membership.
+    const external={recording:true,interrupted:false,id:'external',course:'Physics',title:'External',elapsed:5,marks:2}
+    await writeFile(join(vault,'control.json'),JSON.stringify(external))
+    await btn('Refresh lecture list',modal).click()
+    await modal.getByText('External · Physics').waitFor()
+    await rename(join(vault,'control.json'),join(vault,'stopped.json'))
+    await btn('Refresh lecture list',modal).click()
+    await btn('Start recording',modal).waitFor()
+    assert.equal((await catalog()).items.some(i=>i.asides==='external'),false)
+    await writeFile(join(vault,'control.json'),JSON.stringify({...external,recording:false,interrupted:true,
+        id:key,title:revised}))
+    await btn('Refresh lecture list',modal).click()
+    await btn('Recover recording',modal).click()
+    await modal.getByText('Saved · '+revised).waitFor()
     assert.deepEqual(errors,[])
-    console.log('Lecture Asides links, draft preservation, vault changes, time jumps, audio ranges and relinking passed.')
+    console.log('Lecture Asides links, drafts, audio ranges, capture, bookmarking, recovery and web handoff passed.')
 } catch(error){
     if(process.env.DOGEAR_CAPTURE&&page)await page.screenshot({path:join(process.env.DOGEAR_CAPTURE,'asides-failure.png')})
     throw error

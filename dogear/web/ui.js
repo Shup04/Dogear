@@ -1,7 +1,7 @@
 import {
     createElement, Search, FilePlus2, FolderPlus, Upload, ChevronsDownUp, PanelLeft, PanelRight,
     ChevronDown, ChevronRight, ChevronLeft, FileText, File, NotebookPen, Files, Paperclip,
-    Folder, FolderOpen, FilePenLine, FileImage, Presentation, FileAudio, Video, BookOpen,
+    Folder, FolderOpen, FilePenLine, FileImage, Presentation, FileAudio, Mic, Square, Video, BookOpen,
     GraduationCap, X, Plus, Check, CheckCheck, AlertCircle, Pin, PinOff, MoreHorizontal, Ellipsis,
     Clock3, CalendarDays, Network, BookMarked, ArrowLeft, ArrowRight, RefreshCw, Pencil, Link2,
     Link2Off, Unlink, ArrowUpRight, ExternalLink, Settings2, Keyboard, ClipboardList, Bookmark,
@@ -13,7 +13,7 @@ import {
 
 const icons = {Search, FilePlus2, FolderPlus, Upload, ChevronsDownUp, PanelLeft, PanelRight,
     ChevronDown, ChevronRight, ChevronLeft, FileText, File, NotebookPen, Files, Paperclip,
-    Folder, FolderOpen, FilePenLine, FileImage, Presentation, FileAudio, Video, BookOpen,
+    Folder, FolderOpen, FilePenLine, FileImage, Presentation, FileAudio, Mic, Square, Video, BookOpen,
     GraduationCap, X, Plus, Check, CheckCheck, AlertCircle, Pin, PinOff, MoreHorizontal, Ellipsis,
     Clock3, CalendarDays, Network, BookMarked, ArrowLeft, ArrowRight, RefreshCw, Pencil, Link2,
     Link2Off, Unlink, ArrowUpRight, ExternalLink, Settings2, Keyboard, ClipboardList, Bookmark,

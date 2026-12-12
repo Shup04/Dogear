@@ -1,12 +1,13 @@
 import './asides.css'
 import {$,S,el,button,icon,api,dialog,notify,coursePicker,nowCourse,stamp} from './ui.js'
+import {recorder,checkRecorder,launchButton} from './recorder.js'
 
 const request=(op,params={})=>api('asides',{op,...params})
 const hint=text=>el('p','hint',text)
 const seconds=t=>t.replace(',','.').split(':').reduce((value,n)=>value*60+Number(n),0)
 
 export function lectureButton(courseId){
-    return button('FileAudio','Link lectures from Lecture Asides',()=>linkLectures(courseId),'Lecture Asides','soft')
+    return button('FileAudio','Record or link lectures from Lecture Asides',()=>linkLectures(courseId),'Lecture Asides','soft')
 }
 
 export function linkLectures(courseId=nowCourse()){
@@ -20,13 +21,15 @@ export function linkLectures(courseId=nowCourse()){
     input.type='search'
     input.placeholder='Filter lectures by title, date or course'
     input.setAttribute('aria-label','Filter lectures')
-    const refresh=button('RefreshCw','Refresh lecture list',load)
-    tools.append(course,refresh)
+    const refresh=button('RefreshCw','Refresh lecture list',()=>{checkRecorder();load()})
+    const open=launchButton()
+    tools.append(course,refresh,open)
     const list=el('div','la-list')
     const message=el('div','error')
     message.role='alert'
     const foot=hint('Dogear reads linked notes, transcripts and audio in place. Saving a connection keeps its quoted evidence. Dismissing a suggestion stores only its ID.')
-    body.append(hint('Choose a Dogear course, then link the lectures that belong to it.'),tools,input,message,list,foot)
+    const intro=hint('')
+    body.append(intro,tools,recorder(course,load,intro,open),input,message,list,foot)
     d.append(body)
     let sources=[], failure='', sequence=0, busy=false, loading=false
     const active=()=>d.open&&body.isConnected
@@ -161,7 +164,9 @@ export function openLecture(item,location='',play=false){
     const title=el('div','file-heading')
     const label=el('span','truncate','Lecture Asides · '+item.title)
     label.title=item.title
-    title.append(button('FileAudio','Linked lectures',()=>linkLectures(item.course)),label,
+    const open=launchButton(item.asides)
+    open.hidden=!S.data.recorder
+    title.append(button('FileAudio','Linked lectures',()=>linkLectures(item.course)),label,open,
         button('RefreshCw','Reload lecture from vault',async()=>{
             await load()
             await S.refresh(false)

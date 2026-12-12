@@ -3,6 +3,14 @@ dialog.la-picker {width:min(620px,94vw)}
 .la-selector,.la-choice,.la-actions,.la-modes {display:flex;align-items:center;gap:8px}
 .la-selector {margin-bottom:10px}
 .la-selector select {flex:1}
+.la-recorder {border-bottom:1px solid var(--border);margin-bottom:13px;padding-bottom:13px}
+.la-capture {display:flex;align-items:center;gap:8px}
+.la-capture button,.la-indicator {flex:none}
+.la-capture[role=status] {margin-top:10px;color:var(--muted);justify-content:space-between}
+.la-recorder .la-summary small {color:var(--orange)}
+.la-recorder .error {overflow-wrap:anywhere}
+.la-recorder[inert] {opacity:.65}
+.la-indicator {white-space:nowrap}
 .la-picker input {width:100%}
 .la-picker .error:not(:empty) {margin:10px 0}
 .la-picker .dialog-body>.hint:last-child {margin:12px 0 1px}
@@ -48,6 +56,9 @@ dialog.la-picker {width:min(620px,94vw)}
 }
 @media(max-width:480px){
     .la-picker .dialog-body {padding:13px}
+    .la-capture {flex-wrap:wrap}
+    .la-capture .la-summary,.la-capture[role=status]>span {flex-basis:100%}
+    .la-capture button {flex:1}
     .la-choice {gap:7px;flex-wrap:wrap}
     .la-choice:has(.la-actions button:nth-child(3)) .la-summary {flex-basis:100%}
     .la-choice>svg {display:none}

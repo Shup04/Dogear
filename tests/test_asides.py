@@ -3,11 +3,12 @@
 import json
 import os
 from pathlib import Path
+from subprocess import CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from dogear import asides, library, records, study, webapp
+from dogear import asides, asides_control, library, records, study, webapp
 from dogear.moodle_merge import merge_snapshot
 from dogear.workspace import edit_catalog, init_workspace, read_catalog
 
@@ -85,6 +86,54 @@ class AsidesTests(unittest.TestCase):
         self.assertFalse(study.search(self.root, self.other, "Kepler")["passages"])
         self.assertFalse(any(b"Kepler" in p.read_bytes() for p in self.root.rglob("*") if p.is_file()))
         self.assertEqual(old, {f: f.read_bytes() for f in self.vault.rglob("*") if f.is_file()})
+
+    def test_optional_recorder_actions_use_only_the_chosen_course_and_lecture(self):
+        self.enterContext(patch.object(asides_control, "find", return_value="/fake/lecture-asides-control"))
+        run = self.enterContext(patch("dogear.asides_control.subprocess.run"))
+        state = dict(recording=True, interrupted=False, id=self.key, title="Orbits", course="PHYS",
+                     marks=0, elapsed=0, private="not shared")
+        run.return_value = CompletedProcess([], 0, json.dumps(state))
+        for args in ({"op": "start", "course": "missing"}, {"op": "start", "course": self.course, "title": []},
+                     {"op": "mark", "id": "../bad"}, {"op": "stop"}, {"op": "other"}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                asides.action(self.root, args)
+        run.assert_not_called()
+        result = asides.action(self.root, {"op": "start", "course": self.course, "title": "  Orbits ",
+                                           "vault": "/ignored", "args": "--ignored"})
+        self.assertNotIn("private", result)
+        self.assertEqual(run.call_args.args[0], ["/fake/lecture-asides-control", "control", "start"])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"course": "PHYS", "title": "Orbits"})
+        self.assertEqual(run.call_args.kwargs["env"]["LECTURE_ASIDES_VAULT"], str(self.vault))
+        self.assertEqual(result["item"], self.link())
+        self.assertEqual(len(read_catalog(self.root)["items"]), 1)
+        for op in ("mark", "stop"):
+            with self.assertRaisesRegex(ValueError, "status"):
+                asides.action(self.root, {"op": op, "id": "different"})
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"id": "different"})
+        state["id"] = "absent"
+        run.return_value = CompletedProcess([], 0, json.dumps(state))
+        result = asides.action(self.root, {"op": "start", "course": self.other})
+        self.assertTrue(result["recording"])
+        self.assertIn("could not link", result["warning"])
+        self.assertEqual(len(read_catalog(self.root)["items"]), 1)
+
+    def test_missing_or_failed_recorder_does_not_break_existing_lectures(self):
+        find = self.enterContext(patch.object(asides_control, "find", return_value=None))
+        run = self.enterContext(patch("dogear.asides_control.subprocess.run"))
+        self.assertEqual(asides.action(self.root, {"op": "status"}), {"available": False})
+        with self.assertRaisesRegex(ValueError, "Install"):
+            asides.action(self.root, {"op": "start", "course": self.course})
+        run.assert_not_called()
+        find.return_value = "/fake/lecture-asides-control"
+        for result in (CompletedProcess([], 1, "", "Microphone unavailable"), CompletedProcess([], 0, "{}")):
+            run.return_value = result
+            with self.assertRaisesRegex(ValueError, "Microphone|status"):
+                asides.action(self.root, {"op": "start", "course": self.course})
+        run.side_effect = TimeoutExpired("control", 20)
+        with self.assertRaisesRegex(ValueError, "did not respond"):
+            asides.action(self.root, {"op": "status"})
+        self.assertFalse(read_catalog(self.root)["items"])
+        self.assertTrue(self.link())
 
     def test_vault_edits_refresh_linked_reader_without_changing_catalog(self):
         key = self.link()

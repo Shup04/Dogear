@@ -1,4 +1,4 @@
-"""Read-only bridge to Lecture Asides' exported Markdown and local audio.
+"""Read Lecture Asides exports in place and delegate recording to its local CLI.
 
 The catalog stores one stable note reference per chosen course and lecture.
 The vault is resolved by the local user, never a path from a request or catalog.
@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 from uuid import NAMESPACE_URL, uuid5
 
-from . import records
+from . import asides_control, course_settings, records
 from .extract import _CLOCK, _TURN, _conversation, windows
 from .workspace import _walk, edit_catalog, read_catalog
 
@@ -68,15 +68,19 @@ def _preferred():
     return Path.home() / "Documents" / "Lecture Asides"
 
 
-@contextmanager
-def _vault():
+def _vault_path():
     try:
         path = _preferred().expanduser()
     except (UnicodeError, RuntimeError):
         raise ValueError("Check the vault location in Lecture Asides.") from None
     if not path.is_absolute() or ".." in path.parts or "\0" in str(path):
         raise ValueError("Choose an absolute vault directory in Lecture Asides.")
-    with _walk(None, path.parts) as fd:
+    return path
+
+
+@contextmanager
+def _vault():
+    with _walk(None, _vault_path().parts) as fd:
         if os.fstat(fd).st_uid != os.getuid():
             raise ValueError("Choose a Lecture Asides vault owned by this account.")
         yield fd
@@ -288,9 +292,32 @@ def recording(root, item_id):
             yield stream
 
 
+def _start(root, args):
+    course = next((c for c in read_catalog(root)["courses"] if c["id"] == args.get("course")), None)
+    if not course:
+        raise ValueError("Choose a Dogear course.")
+    title = args.get("title", "")
+    if not isinstance(title, str) or len(title) > 200 or title and not title.isprintable():
+        raise ValueError("Use a single line of up to 200 characters for the lecture title.")
+    label = course_settings.describe(course)["label"]
+    state = asides_control.call("start", {"title": title.strip(), "course": label[:120]}, _vault_path())
+    # Link immediately so stopping elsewhere, or closing this tab, preserves the course.
+    try:
+        state.update(action(root, {"op": "link", "course": course["id"], "lecture": state["id"]}))
+    except (OSError, ValueError):
+        state["warning"] = "Recording started. Dogear could not link it. Refresh and link the lecture manually."
+    return state
+
+
 def action(root, args):
-    """Only selecting a lecture explicitly adds an entry to the catalog."""
+    """Only explicit link and start actions add entries to the catalog."""
     op = args.get("op", "list")
+    if op == "start":
+        return _start(root, args)
+    if op in ("status", "web"):
+        return asides_control.call(op, {}, _vault_path())
+    if op in ("mark", "stop"):
+        return asides_control.call(op, {"id": _id(args.get("id"))}, _vault_path())
     if op == "unlink":
         with edit_catalog(root) as (data, _):
             item = _linked(data, args["item"])

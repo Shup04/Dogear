@@ -37,6 +37,10 @@ Choose **Edit course** from a course menu or press F2 on the course in Explorer.
 
 Open **Lecture Asides** under Collections or in a course. Choose the Dogear course and link each lecture you want to include. Linked lectures appear in a separate group in that course. Dogear reads published notes, keynotes, remarks, transcripts and MP3s in place. Open the lecture beside a draft to replay timestamps and cite passages. Use **Reload lecture from vault** or refresh the workspace after changing the exports.
 
+If `lecture-asides-control` is installed in `~/.local/bin` or on Dogear’s `PATH`, choose a course, enter an optional title and select **Start recording**. Lecture Asides records from the microphone and Dogear links the lecture to that course immediately. Closing the picker leaves the recording running. Use the **REC** timer in Dogear’s status bar to bookmark a moment or stop recording. You can also stop from Waybar or the Lecture Asides web app.
+
+Choose **Open in Lecture Asides** after stopping or use the external link in a lecture to transcribe the recording and generate notes. This starts or reuses the local Lecture Asides web app on port 7843. The recording controls are optional. You can still link and read existing lectures without installing the command.
+
 Dogear follows the vault configured in Lecture Asides, falling back to `~/Documents/Lecture Asides`. The `LECTURE_ASIDES_VAULT` environment variable overrides this location. Only linked lectures participate in search and matching. The catalog holds a reference and title. Saving a connection also stores the quoted evidence. Dogear keeps lecture text out of its disk index.
 
 Remove saved links to a lecture before unlinking it. Unlinking leaves the vault untouched. Inline citations to that lecture become available again when you link it back to the same course.
