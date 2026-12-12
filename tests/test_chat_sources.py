@@ -1,8 +1,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from dogear import library, records, study
+from dogear.materials import Passage
 from dogear.moodle_merge import merge_snapshot
 from dogear.workspace import edit_catalog, init_workspace
 
@@ -65,11 +67,71 @@ class ChatSourceTests(unittest.TestCase):
                              expected)
         self.assertFalse(study.chat_sources(self.root, self.course, "Why?", previous=[quiz, "Explain Hamlet."]))
 
+    def test_topic_quiz_and_summary_span_the_subject_without_matching_the_prompt(self):
+        text = "A quiz question at a time. Summarize the instructions.\n\n" + "\n\n".join(
+            f"Inductance experiment {n}\nThe measurements were {n} henries." for n in range(20))
+        lecture = library.create(self.root, "Winter/PHYS/Notes", "Coils.md", "note", text)
+        for prompt in ("Quiz me one question at a time on inductance.", "Summarize inductance."):
+            rows = study.chat_sources(self.root, self.course, prompt)
+            self.assertEqual(len(rows), 6)
+            self.assertTrue(all(p["item"] == lecture["item"] and p["text"].startswith("Inductance") for p in rows))
+            self.assertIn("19 henries.", rows[-1]["text"])
+            self.assertEqual(study.chat_sources(self.root, self.course, "Why is that?", previous=[prompt]), rows)
+        self.assertEqual(study.chat_sources(self.root, self.course, "Quiz me one question at a time on Hamlet."), [])
+
+    def test_page_ranges_and_slide_numbers_use_locations_including_speaker_notes(self):
+        item = self.note["item"]
+        rows = [Passage(item, "page 2", "This text mentions page 12.", "Book.pdf"),
+                Passage(item, "page 11", "Transformers", "Book.pdf"),
+                Passage(item, "page 12", "Inductance", "Book.pdf"),
+                Passage(item, "slide 2", "Inductance", "Deck.pptx"),
+                Passage(item, "slide 2 · speaker notes", "Try a coil.", "Deck.pptx"),
+                Passage(item, "slide 20", "Other material.", "Deck.pptx")]
+        with patch.object(study, "collect", return_value=(rows, {})):
+            for query, expected in [
+                ("Explain page 12", ["page 12"]),
+                ("Summarize pp. 11–12", ["page 11", "page 12"]),
+                ("Quiz me one question at a time on pages 11 to 12.", ["page 11", "page 12"]),
+                ("What does slide 2 cover?", ["slide 2", "slide 2 · speaker notes"]),
+                ("Explain inductance on page 20", []),
+            ]:
+                with self.subTest(query=query):
+                    result = study.chat_sources(self.root, self.course, query, item=item)
+                    self.assertEqual([p["location"] for p in result], expected)
+            pdf, = study.chat_sources(self.root, self.course, "Explain slide 12", item=item, path="Book.pdf")
+            self.assertEqual(pdf["location"], "page 12")
+            quote = "Explain this passage in simpler terms.\n\n> This text mentions page 12."
+            result = study.chat_sources(self.root, self.course, quote, item=item)
+            self.assertEqual(result[0]["location"], "page 2")
+
+    def test_adjacent_transcript_context_stops_at_a_gap_and_keeps_the_timestamp(self):
+        note = library.create(self.root, "Winter/PHYS/Notes", "Session.md", "note",
+                              "[11:20] The Doppler effect\n[11:22] is a shift in frequency.\n"
+                              "[20:13] Discussion of another chapter.")
+        for query in ("Explain Doppler", "What did she say at 11:21?"):
+            row, = study.chat_sources(self.root, self.course, query, item=note["item"])
+            self.assertEqual(row["location"], "11:20")
+            self.assertIn("shift in frequency", row["text"])
+            self.assertNotIn("chapter", row["text"])
+        original, = study.search(self.root, self.course, "Doppler")["passages"]
+        self.assertEqual(original["text"], "The Doppler effect")
+
+    def test_reassembled_windows_do_not_duplicate_overlap_or_expose_internal_links(self):
+        text = "Oscillation " + " ".join(f"part{i}" for i in range(96))
+        note = library.create(self.root, "Winter/PHYS/Notes", "Oscillation.md", "note", text)
+        row, = study.chat_sources(self.root, self.course, "Oscillation", item=note["item"])
+        self.assertEqual(row["text"].split(), text.split())
+        large = "Voltage [cite](#dogear=" + "x" * 1500 + ") " + "y" * 2000
+        note = library.create(self.root, "Winter/PHYS/Notes", "Large.md", "note", large)
+        row, = study.chat_sources(self.root, self.course, "Voltage", item=note["item"])
+        self.assertEqual(len(row["text"]), 1200)
+        self.assertTrue(row["text"].startswith("Voltage [cite] y"))
+
     def test_generic_prompts_sample_across_sources_and_within_a_long_file(self):
         lecture = library.create(self.root, "Winter/PHYS/Notes", "Lecture.md", "note",
                                  "\n".join(f"Observation {n} of the electric field." for n in range(20)))
         for prompt in ("Quiz me", "Quiz me one question at a time.", "Can you summarize this?",
-                       "Summarize the key ideas.",
+                       "Summarize the key ideas.", "Summarize the whole lecture.", "What are the key points?",
                        "Explain the main idea with an example."):
             with self.subTest(prompt=prompt):
                 rows = study.chat_sources(self.root, self.course, prompt)
