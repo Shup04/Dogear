@@ -23,13 +23,15 @@ _INSTRUCTIONS = (
     "Don't invent course details or suggest that you have read an entire document."
 )
 _LOGIN = "Run codex login in a terminal and sign in with ChatGPT, then try again."
+# The status command loads user config while exec ignores it. Check the same store we use.
+_STORE = 'cli_auth_credentials_store="auto"'
 
 
 def _command(executable):
     # Use a fresh session outside both the code checkout and the student's library.
     args = [executable, "--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
             "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
-            "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
+            "-c", _STORE, "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
             "-c", "memories.use_memories=false", "-c", "memories.generate_memories=false",
             "-c", "developer_instructions=" + json.dumps(_INSTRUCTIONS)]
     for feature in ("shell_tool", "view_image", "computer_use", "image_generation", "multi_agent",
@@ -50,7 +52,7 @@ def _codex(payload):
     ) if key in os.environ}
     try:
         with TemporaryDirectory(prefix="dogear-chat-") as directory:
-            status = subprocess.run([executable, "login", "status"], cwd=directory, env=env, timeout=10,
+            status = subprocess.run([executable, "login", "status", "-c", _STORE], cwd=directory, env=env, timeout=10,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if status.returncode or b"logged in using chatgpt" not in status.stdout.lower():
                 raise ValueError(_LOGIN)

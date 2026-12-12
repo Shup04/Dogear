@@ -19,7 +19,9 @@ class CodexTests(unittest.TestCase):
         with patch.dict("os.environ", {"OPENAI_API_KEY": "unused", "CODEX_API_KEY": "unused"}):
             self.assertEqual(chat._codex(payload), "Answer.")
         check, request = run.call_args_list
-        self.assertEqual(check.args[0][1:], ["login", "status"])
+        self.assertEqual(check.args[0][1:3], ["login", "status"])
+        self.assertIn(chat._STORE, check.args[0])
+        self.assertIn(chat._STORE, request.args[0])
         for call in (check, request):
             self.assertNotIn("OPENAI_API_KEY", call.kwargs["env"])
             self.assertNotIn("CODEX_API_KEY", call.kwargs["env"])
@@ -43,7 +45,7 @@ class CodexTests(unittest.TestCase):
             run.return_value = status
             with self.assertRaisesRegex(ValueError, "codex login"):
                 chat._codex({})
-            self.assertEqual(run.call_args.args[0][1:], ["login", "status"])
+            self.assertEqual(run.call_args.args[0][1:3], ["login", "status"])
 
     def test_safe_failure_messages(self, run, _which):
         for failure in [subprocess.CompletedProcess([], 1, b"private debug details"),
