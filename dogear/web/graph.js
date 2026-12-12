@@ -570,7 +570,7 @@ export function mountGraph(canvas, {courses, items, links = [], membership = fal
         exploring ? clamp(Math.floor(width / 34), 24, 40) : 29
       const name = shorten(p.label || p.title, maxChars, !course)
       const count = course && p.children.length
-      const links = p.edges?.length || 0
+      const links = filter && course ? p.edges.filter(included).length : p.edges?.length || 0
       const subtitle = p.byline || (links ? links + (links === 1 ? ' connection' : ' connections') :
         count ? count + (count === 1 ? ' item' : ' items') : '')
       const font = (course ? '600 12px ' : '12px ') + mono

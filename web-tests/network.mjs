@@ -30,7 +30,7 @@ library.create(root,"Fall/PHYS/Notes","Empty.md","note","")
 # Enough independent pairs for a second page, with identifiers unrelated to display order.
 for n in range(101,127):
     library.create(root,"Fall/PHYS/Work",f"Quiz {n}.md","assignment","Record answers here.")
-    library.create(root,"Fall/PHYS/Notes",f"Hint {n}.md","note",f"Study guide for quiz {n}.")
+    library.create(root,"Fall/PHYS/Notes",f"Syllabus hint {n}.md","note",f"Study guide for quiz {n}.")
 `,root])
     server=spawn('python3',['-m','dogear','--workspace',root,'web','--port','0','--no-open'],
         {stdio:['ignore','pipe','inherit'],env:{...process.env,LECTURE_ASIDES_VAULT:join(temp,'Vault')}})
@@ -78,6 +78,14 @@ for n in range(101,127):
     await coverage.click()
     await button('Check Empty',side).waitFor()
     await coverage.click()
+    await filter.fill('lab')
+    assert.equal(await rows.count(),1)
+    await filter.fill('MECH lab_4')
+    assert.equal(await rows.count(),1)
+    await filter.fill('quiz1')
+    assert.equal(await rows.count(),0)
+    await filter.fill('PHYS quiz_101')
+    assert.equal(await rows.count(),1)
     await filter.fill('Physics')
     assert.equal(await rows.count(),25)
     await button('Show more graph connections',side).click()

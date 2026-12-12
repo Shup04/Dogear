@@ -16,6 +16,25 @@ const name=item=>item.display||item.title
 const contains=(link,id)=>!id||[link.source,link.target].some(key=>id===key||id===source(key)?.course)
 const title=link=>link.reason||link.evidence?.reason||link.locator||'Saved reference'
 
+function terms(text){
+    return text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}]+|\p{N}+/gu)||[]
+}
+
+function connectionFilter(query){
+    if(!query)return ()=>true
+    // Match "Lab4" and "Lab_4" alike without pulling in "syllabus" or "Lab 40".
+    const needles=terms(query)
+    return link=>{
+        const text=[title(link),...[link.source,link.target].map(key=>{
+            const item=source(key), course=S.courses.get(item.course)
+            return [name(item),courseTitle(course),course.code,course.name].join(' ')
+        })].join(' ')
+        if(!needles.length)return text.includes(query)
+        const words=terms(text)
+        return needles.every(t=>/^\p{N}/u.test(t)?words.includes(t):words.some(w=>w.startsWith(t)))
+    }
+}
+
 export function graphLinks(){
     const saved=[...S.data.links,...(result?.inline||[])].filter(bothVisible)
     if(S.pref.savedOnly)return saved
@@ -247,10 +266,7 @@ export function networkList(container,id){
         view.replaceChildren()
         const query=input.value.toLowerCase().trim()
         const links=graphLinks().filter(l=>contains(l,id)&&(!scoped||l.inline||l.suggested))
-        const matches=l=>!query||[title(l),...[l.source,l.target].map(key=>{
-            const i=source(key)
-            return name(i)+' '+courseTitle(S.courses.get(i.course))
-        })].join(' ').toLowerCase().includes(query)
+        const matches=connectionFilter(query)
         const filtered=links.filter(matches)
         box.fromMap=link=>{
             const index=filtered.findIndex(l=>l.source===link.source&&l.target===link.target||
