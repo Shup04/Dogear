@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from . import moodle, records
+from . import connections, moodle, records
 from .agenda import agenda, waybar
 from .imports import import_file
 from .views import describe, item_context, select_course, select_item
@@ -22,6 +22,14 @@ def parser():
                      help="school directory (default: DOGEAR_WORKSPACE or ~/Documents/Dogear)")
     commands = cli.add_subparsers(dest="command", required=True)
     moodle.commands(commands)
+    connections.commands(commands)
+    app = commands.add_parser("web", help="open your local workspace (default with no command)")
+    app.add_argument("--port", type=int, default=7842, help="local port, or 0 for any free port")
+    app.add_argument("--no-open", action="store_true", help="print the address without opening a browser")
+    app.add_argument("--local-ai", type=int, metavar="PORT",
+                     help="enable a local chat completions server on this loopback port for Ask")
+    app.add_argument("--ai-model", default="local", metavar="NAME",
+                     help="model name for the optional local chat server")
     commands.add_parser("init", help="create or reopen your private workspace")
     course = commands.add_parser("course", help="add a course and create its folders")
     course.add_argument("term")
@@ -85,7 +93,8 @@ def list_items(data, args):
     if not courses:
         print("No courses yet. Use 'course TERM CODE' to add one.")
     for course in courses:
-        print(f"{course['path']}  [{course['id']}]")
+        label = course["alias"] + " · " if course.get("alias") else ""
+        print(f"{label}{course['path']}  [{course['id']}]")
         for item in items:
             if item["course"] == course["id"]:
                 print(f"  {item['kind']} · {item['title']}  [{item['id']}]")
@@ -170,11 +179,17 @@ def update(root, args):
 
 
 def main(argv=None):
-    args = parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    args = parser().parse_args(argv or ["web"])
     root = args.workspace.expanduser()
     try:
-        if args.command == "moodle":
+        if args.command == "web":
+            from .webapp import serve
+            serve(root, args)
+        elif args.command == "moodle":
             moodle.run(root, args)
+        elif args.command == "connections":
+            connections.run(root, args)
         elif args.command == "init":
             init_workspace(root)
             print(f"Workspace ready at {root.absolute()}")

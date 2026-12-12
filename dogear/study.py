@@ -1,0 +1,248 @@
+"""Rank original passages using the vocabulary of a single course."""
+
+from collections import Counter
+from dataclasses import asdict, replace
+from math import log, sqrt
+import re
+from unicodedata import normalize
+
+from .extract import _CLOCK
+from .inline import _TOKEN as _INLINE_TOKEN
+from .matching import _REFERENCE, _TIME, _references, _words, remark, source_text
+from .materials import collect
+from .views import select_course
+from .workspace import read_catalog
+
+
+# Assessment words are deliberately stop words for general topic matching.
+# In a question such as "What's not on the final?" they carry all the intent.
+_ASSESSMENT = re.compile(r"\b(final(?! (?:value|step|state|output|answer)\b)|midterm|quiz|exam|test)"
+                         r"(?:s|zes|ination)?\b")
+_SPECIFIC = {"final", "midterm", "quiz"}
+_CUES = {
+    "Exception": re.compile(r"\b(?:skip|ignore|omit|optional|except(?:ions?)?(?! handling)|excluded?|exempt|"
+                            r"correction|instead|won['’]t|don['’]t need|do not need|"
+                            r"(?:not|isn['’]t|aren['’]t) (?:(?:going to )?be )?"
+                            r"(?:on|required|covered|tested|needed|included?)|"
+                            rf"(?:need|have to|required|{_ASSESSMENT.pattern})\b[^?]{{0,240}}\? "
+                            rf"\[{_CLOCK}\] (?:no|nope))\b"),
+    "Deadline": re.compile(r"\b(?:due(?! to\b)|deadlines?|extension|extended|postponed|submit by)\b"),
+    "Example": re.compile(r"\b(?:examples?|for instance|worked solution|sample problem)\b"),
+    "Definition": re.compile(r"\b(?:define[sd]?|definition|means|refers? to|known as)\b"),
+}
+_SPOKEN = re.compile(r"\b(?:(?:(?:quick|little|brief(?:ly)?) )?(?:asides?|remarks?|mention(?:ed)?)|"
+                     r"prof(?:essor)?|lecturer?|instructor|teacher|transcript|said|say)\b")
+_ASKING = set("""
+    calculate tell cover covered tested anything something she her him his
+    demonstrate worked define defined give skip ignore omit exclude excluded optional
+    correction extension need know won don doesn didn shouldn
+""".split())
+_CALENDAR = set("""
+    monday tuesday wednesday thursday friday saturday sunday january february march april may
+    june july august september october november december
+""".split())
+_ADMIN = re.compile(r"^(?:graded (?:by|on)|last modified|submission status|grading status|attempt number|"
+                    r"time remaining|feedback comments|submission comments)\b")
+_NOTICE = re.compile(r"(?:copyright\s*(?:©\s*)?|©\s*)\d{4}\b.{0,120}?(?:all rights reserved\.?|$)"
+                     r"|(?:may not be (?:copied|scanned)|content may be suppressed).{0,220}")
+
+
+def _plain(text):
+    return " ".join(normalize("NFKC", text).casefold().split())
+
+
+def _tokens(text):
+    return [*_words(text), *_references(text)]
+
+
+def _content(text):
+    """Filter recurring administrative lines for ranking only. Never edit the cited text."""
+    # A generated citation names a source. Its title isn't another passage about it.
+    if "](#dogear=" in text:
+        text = _INLINE_TOKEN.sub(lambda token: " " if token[1] else token[0], text)
+    text = _plain(source_text(text))
+    return "" if _ADMIN.search(text) else _NOTICE.sub(" ", text).strip()
+
+
+def _cue(text):
+    return next((name for name, pattern in _CUES.items() if pattern.search(text)), None)
+
+
+def _lecture(row, item):
+    return item.get("asides") or _TIME.search(row.location) or "speaker notes" in row.location
+
+
+def _signal(row, item):
+    text = _content(row.text)
+    if remark(replace(row, text=text), item):
+        return "Lecture remark" if _lecture(row, item) else "Possible remark"
+    return _cue(text) or ("Assessment note" if _ASSESSMENT.search(text) else None)
+
+
+def _context(terms, frequency, tokens, direct):
+    """Expand a query with words often found beside its terms in the best hits.
+
+    Each passage contributes a vote per nearby word. Divide by its overall
+    frequency so repeated headers carry less weight than distinctive terms.
+    """
+    votes = Counter()
+    for _, index in sorted(direct, reverse=True)[:10]:
+        words = tokens[index]
+        nearby = set()
+        for i, word in enumerate(words):
+            if word in terms:
+                nearby.update(words[max(0, i - 4):i + 5])
+        votes.update(word for word in sorted(nearby - terms - _CALENDAR)
+                     if len(word) >= 5 and word.isalpha() and frequency[word] > 1)
+    association = Counter({word: count / sqrt(frequency[word]) for word, count in votes.items()})
+    return dict(association.most_common(8))
+
+
+def _rank(rows, query, semantic, items):
+    assessment = set(_ASSESSMENT.findall(query))
+    scope = assessment & _SPECIFIC
+    references = set(_references(query))
+    intent = _cue(query)
+    # Keep the number inseparable from the task. "Lab three" and "three
+    # trials for lab four" should not match on the word "three".
+    subject, spoken = _SPOKEN.subn(" ", _REFERENCE.sub(" ", query))
+    if intent == "Exception" and (assessment or references or spoken):
+        subject = _CUES[intent].sub(" ", subject)
+    if not intent and not assessment and not references:
+        if re.search(r"\bwhat does .+ mean\b", subject):
+            subject = re.sub(r"\bmean\b(?=\W*$)", "", subject)
+            intent = "Definition"
+        elif re.search(r"\bwhat(?: is| are|['’]s)\b", subject):
+            intent = "Definition"
+    terms = (set(_words(subject)) - _ASKING) | references
+    topics = terms - _CALENDAR
+    # An assignment often names itself only in its title. Return real
+    # instructions or an opening passage, never a title posing as evidence.
+    named = {key for key, item in items.items() if query == _plain(item["title"])
+             or terms.intersection(_references(_plain(item["title"])))}
+    literal = re.compile(r"(?<!\w)" + re.escape(query) + r"(?!\w)")
+    tokens = []
+    exact = set()
+    exams = set()
+    opening = {}
+    frequency = Counter()
+    direct = []
+    texts = []
+    for i, row in enumerate(rows):
+        text = _content(row.text)
+        if assessment:
+            # An exception for a different assessment isn't evidence, even if
+            # the same topic would otherwise bring it back via expansion.
+            mentioned = _ASSESSMENT.findall(text)
+            if not (scope or assessment).isdisjoint(mentioned):
+                exams.add(i)
+            elif scope and not _SPECIFIC.isdisjoint(mentioned):
+                text = ""
+        texts.append(text)
+        words = _tokens(text)
+        if literal.search(text):
+            exact.add(i)
+        if text and row.item in named:
+            opening.setdefault(row.item, i)
+        tokens.append(words)
+        frequency.update(set(words))
+    # Weight distinctive terms and short, specific matches. Literal phrases
+    # also work for formulae and identifiers dropped by the English tokenizer.
+    weights = {word: 1 + log((1 + len(rows)) / (1 + frequency[word])) for word in terms}
+    for i, words in enumerate(tokens):
+        row, text = rows[i], texts[i]
+        hits = terms.intersection(words)
+        if not text or (references and references.isdisjoint(hits) and row.item not in named):
+            continue
+        # A date can narrow the subject, but can't stand in for it.
+        if terms and hits.isdisjoint(topics or terms) and i not in exact and row.item not in named:
+            continue
+        cue = intent and _CUES[intent].search(text)
+        if terms and not topics and intent == "Deadline" and not cue:
+            continue
+        exam = i in exams
+        if not hits and i not in exact:
+            # Intent alone is not evidence of a specific subject. Allow broad
+            # assessment questions, and look inside tasks named by their title.
+            broad = exam if assessment else cue and intent in {"Deadline", "Exception"}
+            if not (row.item in named and cue) and (terms or not broad):
+                continue
+        score = sum(weights[word] for word in sorted(hits)) / sqrt(1 + len(words) / 32)
+        if row.item in named:
+            opening.pop(row.item, None)
+            score += 2
+            hits.update(references)
+        coverage = len(hits) / len(terms) if terms else 1
+        if spoken and _lecture(row, items[row.item]):
+            score += 2 * coverage ** 2
+        if cue:
+            score += 4 * coverage ** 2
+        if exam:
+            score += 2
+        if (cue or exam) and remark(replace(row, text=text), items[row.item]):
+            score += 1.5
+        direct.append((score + 4 * (i in exact), i))
+    direct.extend((2, i) for i in opening.values())
+
+    indirect = []
+    if semantic and topics and direct and not references:
+        context = _context(topics, frequency, tokens, direct)
+        matched = {i for _, i in direct}
+        for i, words in enumerate(tokens):
+            if i in matched:
+                continue
+            shared = context.keys() & words
+            if not shared:
+                continue
+            score = sum(context[word] for word in sorted(shared))
+            # Avoid inferring a topic from a single coincidental word in
+            # just one other excerpt.
+            if len(shared) >= 2 or score >= 1:
+                indirect.append((score, i))
+    for related, hits in ((False, direct), (True, indirect)):
+        for score, i in sorted(hits, key=lambda pair: -pair[0]):
+            yield related, score, i
+
+
+def search(root, course, query, *, exclude=None, limit=12, semantic=True):
+    """Find cited course passages, optionally leaving out the current draft."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Enter a question or a search phrase.")
+    if not isinstance(course, str) or not course:
+        raise ValueError("Choose a course to search.")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("Choose a result limit between 1 and 100.")
+    data = read_catalog(root)
+    selected = select_course(data, course)
+    items = {item["id"]: item for item in data["items"]
+             if item["course"] == selected["id"] and item["id"] != exclude
+             and (not exclude or item["path"] != exclude)
+             and item.get("moodle", {}).get("details", {}).get("visible") is not False}
+    collected, coverage = collect(root, {selected["id"]: selected}, items.values())
+    rows = []
+    for row in collected:
+        if row.location == "title":
+            if items[row.item].get("asides"):
+                items[row.item] = {**items[row.item], "title": row.text}
+        elif not exclude or row.path != exclude:
+            rows.append(row)
+    ranked = _rank(rows, _plain(query), semantic, items)
+
+    # Prefer multiple sources over several nearly identical pages of one
+    # source while keeping all direct hits ahead of expanded suggestions.
+    seen, used, candidates = set(), set(), []
+    for related, score, i in ranked:
+        row = rows[i]
+        key = _content(row.text)
+        if key in seen:
+            continue
+        seen.add(key)
+        source = (related, row.item)
+        # Another strong remark can still outrank a weak hit in a new file.
+        candidates.append((related, -score * (0.72 if source in used else 1), row))
+        used.add(source)
+    candidates.sort(key=lambda result: result[:2])
+    passages = [{**asdict(row), "title": items[row.item]["title"], "course": selected["path"],
+                 "related": related, "signal": _signal(row, items[row.item])}
+                for related, _, row in candidates[:limit]]
+    return {"passages": passages, "coverage": coverage}
