@@ -73,8 +73,10 @@ function conversation(material){
     log.append(start)
 
     if(!S.data.codex){
-        start.append(el('h2','','Connect Codex'),
-            el('p','hint','Install the Codex CLI, run codex login in a terminal and sign in with ChatGPT. Restart Dogear so it can find codex on your PATH.'))
+        const outdated=S.data.codex===undefined
+        start.append(el('h2','',outdated?'Restart Dogear':'Connect Codex'),
+            el('p','hint',outdated?'The running server doesn’t support study chat. Restart Dogear and reload this page.':
+                'Dogear couldn’t find codex on its PATH or in ~/.local/bin. Install the Codex CLI, run codex login to sign in with ChatGPT, then reload this page.'))
         form.hidden=true
         return {thread,input}
     }

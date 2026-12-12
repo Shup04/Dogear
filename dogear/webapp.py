@@ -153,7 +153,8 @@ class WorkspaceServer(ThreadingHTTPServer):
     def action(self, name, args):
         root = self.root
         if name == "index":
-            return {**library.index(root), "ai": bool(self.local_ai), "codex": bool(shutil.which("codex")),
+            from .chat import find_codex
+            return {**library.index(root), "ai": bool(self.local_ai), "codex": bool(find_codex()),
                     "key": sha256(str(root).encode()).hexdigest()[:16]}
         if name == "course":
             with edit_catalog(root) as (data, _):

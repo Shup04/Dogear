@@ -27,6 +27,11 @@ _LOGIN = "Run codex login in a terminal and sign in with ChatGPT, then try again
 _STORE = 'cli_auth_credentials_store="auto"'
 
 
+def find_codex():
+    # Desktop and systemd launches may not inherit the interactive shell's PATH.
+    return shutil.which("codex") or shutil.which("codex", path=str(Path.home() / ".local" / "bin"))
+
+
 def _command(executable):
     # Use a fresh session outside both the code checkout and the student's library.
     args = [executable, "--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
@@ -42,9 +47,9 @@ def _command(executable):
 
 
 def _codex(payload):
-    binary = shutil.which("codex")
+    binary = find_codex()
     if not binary:
-        raise ValueError("Install the Codex CLI and restart Dogear with codex on your PATH. " + _LOGIN)
+        raise ValueError("Install the Codex CLI on Dogear's PATH or in ~/.local/bin. " + _LOGIN)
     executable = str(Path(binary).absolute())
     # Don't inherit API keys, parent agent settings or workspace credentials.
     env = {key: os.environ[key] for key in (

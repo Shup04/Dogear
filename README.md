@@ -65,7 +65,7 @@ Edits autosave to ordinary UTF-8 text and Markdown files up to 8 MiB. If a diffe
 
 ### Study chat with Codex
 
-Choose **Chat** in the top bar to study beside a document. Dogear uses the [Codex CLI](https://developers.openai.com/codex/cli/) and your ChatGPT sign-in. Check `codex login status` or run `codex login` and choose ChatGPT. The CLI must be on Dogear’s PATH. Restart Dogear after installing it. Chat uses your Codex allowance and requires internet access.
+Choose **Chat** in the top bar to study beside a document. Dogear uses the [Codex CLI](https://developers.openai.com/codex/cli/) and your ChatGPT sign-in. Check `codex login status` or run `codex login` and choose ChatGPT. Dogear looks for `codex` on its PATH, then in `~/.local/bin`. Reload the page after installing it. Chat uses your Codex allowance and requires internet access.
 
 - Choose an open file, an item or a course. **No materials** lets you ask general questions without sharing library excerpts. Each choice has its own conversation. Switching tabs or following a citation keeps the selected source.
 - Highlight text in a registered file and click the chat icon beside its path to put the passage in an editable question. Or choose **Quiz me**, **Explain with an example** or **Summarize key ideas**. Press Enter to send and Shift+Enter for a new line.

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
@@ -13,9 +13,12 @@ const command=['-m','dogear','--workspace',root]
 const python=execFileSync('python3',['-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim()
 // Keep real executables, keys and sign-in data out of the server's environment.
 const env={PATH:temp,HOME:temp,LANG:'C.UTF-8'}
+const bin=join(temp,'.local','bin')
 let server,browser
 try {
-    await writeFile(join(temp,'codex'),`#!${python}
+    // A desktop service can start without ~/.local/bin on its PATH.
+    await mkdir(bin,{recursive:true})
+    await writeFile(join(bin,'codex'),`#!${python}
 import json, sys
 from pathlib import Path
 if sys.argv[1:3] == ["login", "status"]:
@@ -34,7 +37,7 @@ elif data["excerpts"]:
 else:
     print("Let's work through a practice problem.")
 `,{mode:0o700})
-    const calls=async()=>(await readFile(join(temp,'calls'),'utf8')).trim().split('\n').map(line=>JSON.parse(line))
+    const calls=async()=>(await readFile(join(bin,'calls'),'utf8')).trim().split('\n').map(line=>JSON.parse(line))
     const note=join(temp,'Charge.md')
     const circuits=join(temp,'Circuits.md')
     await writeFile(note,'Capacitors store electric charge.')
