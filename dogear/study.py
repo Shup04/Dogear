@@ -211,7 +211,9 @@ _OVERVIEW = re.compile(
     r"main ideas?|key ideas?))?)?(?: with an example)?[.!?]*")
 _FOLLOW_UP = re.compile(
     r"(?:can you |could you |please )?(?:why|how|tell me more|(?:give|show)(?: me)? (?:an?|another) "
-    r"(?:example|hint)|explain (?:that|it)(?: again| more simply)?|make (?:it|that) simpler)[.!?]*")
+    r"(?:example|hint)|explain (?:that|it)(?: again| more simply)?|make (?:it|that) simpler|"
+    r"next(?: question)?|another (?:one|question)|hint|i don['’]?t know|try again)[.!?]*")
+_QUIZ_ANSWER = re.compile(r"(?:(?:option |answer )?[a-f]|yes|no|true|false|[-+]?\d+(?:\.\d+)?)[.)!?]*")
 
 
 def _sample(rows, limit):
@@ -229,13 +231,19 @@ def _sample(rows, limit):
         yield False, 1, i
 
 
-def chat_sources(root, course, query, *, item=None, path=None, previous=""):
+def chat_sources(root, course, query, *, item=None, path=None, previous=()):
     """Return up to six excerpts from an explicitly selected course, item or file."""
     if path is not None and (item is None or not isinstance(path, str) or not path):
         raise ValueError("Choose a file on the selected material.")
-    if previous and isinstance(query, str) and _FOLLOW_UP.fullmatch(_plain(query)):
-        query = previous
-    result = _search(root, course, query, limit=6, chat=True, item_id=item, path=path)
+    # Retain the topic through a run of follow-ups or short quiz answers. Only
+    # the student's messages guide retrieval, never model-generated text.
+    topic = ""
+    for question in (*previous, query):
+        text = _plain(question)
+        if topic and (_FOLLOW_UP.fullmatch(text) or ("quiz me" in _plain(topic) and _QUIZ_ANSWER.fullmatch(text))):
+            continue
+        topic = question
+    result = _search(root, course, topic, limit=6, chat=True, item_id=item, path=path)
     return result["passages"]
 
 

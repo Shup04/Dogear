@@ -51,10 +51,19 @@ class ChatSourceTests(unittest.TestCase):
     def test_follow_up_reuses_the_subject_without_sending_unrelated_passages(self):
         query = "What are capacitors?"
         source = study.search(self.root, self.course, query)["passages"]
-        self.assertEqual(study.chat_sources(self.root, self.course, "Can you give an example?", previous=query),
+        self.assertEqual(study.chat_sources(self.root, self.course, "Can you give an example?", previous=[query, "Why?"]),
                          source)
-        self.assertEqual(study.chat_sources(self.root, self.course, "Explain Hamlet.", previous=query), [])
+        self.assertEqual(study.chat_sources(self.root, self.course, "Explain Hamlet.", previous=[query]), [])
         self.assertEqual(study.chat_sources(self.root, self.course, "Quiz me on Hamlet."), [])
+
+    def test_short_quiz_responses_keep_the_topic_until_it_changes(self):
+        quiz = "Quiz me one question at a time."
+        expected = study.chat_sources(self.root, self.course, quiz)
+        self.assertTrue(expected)
+        for messages in ([quiz, "B"], [quiz, "B", "Next question", "True", "Why?"]):
+            self.assertEqual(study.chat_sources(self.root, self.course, messages[-1], previous=messages[:-1]),
+                             expected)
+        self.assertFalse(study.chat_sources(self.root, self.course, "Why?", previous=[quiz, "Explain Hamlet."]))
 
     def test_generic_prompts_sample_across_sources_and_within_a_long_file(self):
         lecture = library.create(self.root, "Winter/PHYS/Notes", "Lecture.md", "note",

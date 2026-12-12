@@ -32,6 +32,7 @@ def _command(executable):
     args = [executable, "--ask-for-approval", "never", "exec", "--ephemeral", "--ignore-user-config",
             "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
             "-c", _STORE, "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
+            "-c", "skills.include_instructions=false",
             "-c", "memories.use_memories=false", "-c", "memories.generate_memories=false",
             "-c", "developer_instructions=" + json.dumps(_INSTRUCTIONS)]
     for feature in ("shell_tool", "view_image", "computer_use", "image_generation", "multi_agent",
@@ -86,7 +87,7 @@ def reply(root, args, scans):
     if args.get("course") is not None or args.get("item") is not None or args.get("path") is not None:
         with scans:
             passages = study.chat_sources(root, args.get("course"), question, item=args.get("item"),
-                                          path=args.get("path"), previous=history[-1]["question"] if history else "")
+                                          path=args.get("path"), previous=[t["question"] for t in history])
     # Keep paths, catalog IDs and internal citation destinations on this computer.
     excerpts = [{"number": n, "title": p["title"][:200], "location": p["location"][:200],
                  "text": _CITATION.sub("]", p["text"])[:1200]} for n, p in enumerate(passages, 1)]
