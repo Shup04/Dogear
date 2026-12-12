@@ -17,6 +17,9 @@ def _select(rows, name, fields, kind):
         row for row in rows
         if any(row[field].casefold() == name.casefold() for field in fields)
     ]
+    # An alias should never shadow an established folder name or course code.
+    if not matches and kind == "course":
+        matches = [row for row in rows if row.get("alias") and row["alias"].casefold() == name.casefold()]
     if not matches:
         raise ValueError(f"Unknown {kind} {name!r}. Use 'list' to see available records.")
     if len(matches) > 1:
@@ -30,10 +33,11 @@ def item_context(data, item):
     references = []
     referenced_by = []
     for link in data["links"]:
+        evidence = {"evidence": link["evidence"]} if "evidence" in link else {}
         if link["source"] == item["id"]:
-            references.append({"item": items[link["target"]], "locator": link["locator"]})
+            references.append({"item": items[link["target"]], "locator": link["locator"], **evidence})
         elif link["target"] == item["id"]:
-            referenced_by.append({"item": items[link["source"]], "locator": link["locator"]})
+            referenced_by.append({"item": items[link["source"]], "locator": link["locator"], **evidence})
     course = next(row for row in data["courses"] if row["id"] == item["course"])
     return {"course": course, "item": item, "references": references, "referenced_by": referenced_by}
 
@@ -81,4 +85,10 @@ def describe(context):
             lines.append(f"  {related['title']}{location}")
             if related["path"]:
                 lines.append(f"    {related['path']}")
+            if evidence := entry.get("evidence"):
+                lines.append(f"    Saved evidence · {evidence['reason']}")
+                for side in ("source", "target"):
+                    row = evidence[side]
+                    source = row.get("path") or (item if row["item"] == item["id"] else related)["title"]
+                    lines.append(f"    {source} · {row['location']} · {row['text']}")
     return "\n".join(lines)

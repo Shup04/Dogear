@@ -1,11 +1,14 @@
 """Course records and directed references in a Dogear workspace catalog."""
 
 from datetime import datetime
+import re
 from uuid import uuid4
 
 
 FOLDERS = {"assignment": "Work", "resource": "Resources", "note": "Notes"}
 STATUSES = ("open", "done")
+COURSE_PERIODS = ("current", "upcoming", "past", "unknown")
+LECTURE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,120}")
 
 
 def _text(value, field):
@@ -51,6 +54,10 @@ def _check_item(course, item):
         raise ValueError(f"Unknown item kind: {kind!r}")
     _text(item["title"], "Title")
     path = item["path"]
+    if "asides" in item:
+        if (kind != "note" or path is not None or "moodle" in item or "moodle_file" in item
+                or not LECTURE_ID.fullmatch(_text(item["asides"], "Lecture ID"))):
+            raise ValueError("A Lecture Asides reference must be a note with a valid lecture ID and no local file.")
     if path is not None:
         root = f"{course['path']}/{FOLDERS[kind]}/"
         if not _text(path, "Path").startswith(root):
@@ -70,6 +77,8 @@ def _check_item(course, item):
 
 
 def _item_key(item):
+    if "asides" in item:
+        return ("asides", item["course"], item["asides"])
     if item["path"] is not None:
         return ("file", item["path"].casefold())
     if "moodle" in item:
@@ -144,6 +153,19 @@ def _check_link(link, item_ids):
         raise ValueError("An item cannot link to itself")
     if link["locator"] is not None:
         _text(link["locator"], "Locator")
+    if "evidence" in link:
+        evidence = link["evidence"]
+        if not isinstance(evidence, dict):
+            raise ValueError("Invalid link evidence")
+        _text(evidence.get("reason"), "Connection reason")
+        for side in ("source", "target"):
+            passage = evidence.get(side)
+            if not isinstance(passage, dict) or passage.get("item") != link[side]:
+                raise ValueError("Connection evidence must identify the linked items")
+            _text(passage.get("text"), "Excerpt")
+            _text(passage.get("location"), "Location")
+            if passage.get("path") is not None:
+                _text(passage["path"], "Source file")
     return _link_key(link)
 
 
@@ -219,6 +241,10 @@ def validate_catalog(data):
             raise ValueError("Moodle sync requires an account ID and HTTPS site")
     for course in _rows(data, "courses", {"id", "term", "code", "path"}):
         _unique(ids, _text(course["id"], "Course ID"), "ID")
+        if "alias" in course and len(_text(course["alias"], "Display name")) > 120:
+            raise ValueError("Use up to 120 characters for the course name.")
+        if "period_override" in course and course["period_override"] not in COURSE_PERIODS:
+            raise ValueError("Choose a valid course period.")
         path = _course_path(course["term"], course["code"])
         if course["path"] != path:
             raise ValueError("Course path must match its term and code")
@@ -260,3 +286,6 @@ def validate_catalog(data):
     links = set()
     for link in _rows(data, "links", {"source", "target", "locator"}):
         _unique(links, _check_link(link, item_ids), "link")
+    dismissed = data.get("dismissed_connections", [])
+    if not isinstance(dismissed, list) or any(not isinstance(code, str) for code in dismissed):
+        raise ValueError("Dismissed connections must be a list of codes")
