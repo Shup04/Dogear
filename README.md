@@ -68,11 +68,16 @@ Edits autosave to ordinary UTF-8 text and Markdown files up to 8 MiB. If a diffe
 Choose **Chat** in the top bar to study beside a document. Dogear uses the [Codex CLI](https://developers.openai.com/codex/cli/) and your ChatGPT sign-in. Check `codex login status` or run `codex login` and choose ChatGPT. Dogear looks for `codex` on its PATH, then in `~/.local/bin`. Reload the page after installing it. Chat uses your Codex allowance and requires internet access.
 
 - Choose an open file, an item or a course. **No materials** lets you ask general questions without sharing library excerpts. Each choice has its own conversation. Switching tabs or following a citation keeps the selected source.
-- Highlight text in a registered file and click the chat icon beside its path to put the passage in an editable question. Or choose **Quiz me**, **Explain with an example** or **Summarize key ideas**. Press Enter to send and Shift+Enter for a new line.
+- Highlight text in a registered file and click the chat icon beside its path to put the passage in an editable question. You can also ask about a specific location, such as “Explain pages 12–14”, “What does slide 8 mean?” or “What happens at 11:21?” in a timestamped transcript.
+- Press Enter to send and Shift+Enter for a new line. Replies appear as Codex writes them. If the installed CLI lacks streaming support, Dogear waits for the full answer. **Stop** cancels the pending reply and restores your draft.
 - Select a numbered citation to open its source. Expand **source excerpts** to check the text. A summary samples the material and can miss details, especially in long documents or scanned pages.
-- **New chat** clears the selected conversation. Dogear keeps conversations in this browser tab’s memory until you reload or close it.
+- Open **Practice**, enter a topic or use the selected material, then choose **Start quiz**. Answer in chat and read the feedback. Mark **Got it** or **Needs practice** before moving to the next question. Choose **End quiz** to retry topics marked for review in this chat.
+- Choose **Save to notes** under a reply to review the question, answer and source links. Edit the course, filename and text before saving a new Markdown note.
+- **New chat** starts fresh and keeps the previous conversation. Use the clock button for **Chat history** to search, reopen or delete chats. Deleting a chat leaves saved course notes intact.
 
-Sending a message shares the question, up to six previous exchanges and up to six excerpts with OpenAI. Each excerpt includes its title, location and up to 1,200 characters of text. Item and course excerpts can include private notes, submissions and feedback. Choose material you have permission to share. Dogear starts an [ephemeral Codex session](https://developers.openai.com/codex/noninteractive/) in a temporary folder with shell commands and web search disabled. Global Codex instructions can still apply. Opening the panel, searching and writing do not send messages to Codex.
+Dogear saves completed exchanges, source excerpts and practice progress in this browser for the current workspace and server address, including the port. Drafts are temporary. If browser storage is unavailable, chats last only until you reload or close the tab.
+
+Sending a message shares the question, up to six previous exchanges and up to six excerpts with OpenAI. Each excerpt includes its title, location and up to 1,200 characters of text. Item and course excerpts can include private notes, submissions and feedback. Choose material you have permission to share. Dogear starts an ephemeral [Codex app server](https://developers.openai.com/codex/app-server/) thread or [Codex CLI session](https://developers.openai.com/codex/noninteractive/) in a temporary folder with shell commands and web search disabled. Global Codex instructions can still apply. Opening the panel, searching and writing do not send messages to Codex.
 
 ### Reading and search
 
