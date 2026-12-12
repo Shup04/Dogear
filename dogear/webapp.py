@@ -1,4 +1,4 @@
-"""Loopback-only browser workspace. No network requests to Moodle or cloud models."""
+"""Loopback-only workspace. Only explicit Study chat messages invoke Codex."""
 
 from contextlib import contextmanager
 from errno import EADDRINUSE
@@ -145,6 +145,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         self.token = secrets.token_hex(32)
         self.scans = BoundedSemaphore(2)
         self.conversions = BoundedSemaphore(1)
+        self.chats = BoundedSemaphore(1)
         self.network = Network(self.root)
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
@@ -152,7 +153,7 @@ class WorkspaceServer(ThreadingHTTPServer):
     def action(self, name, args):
         root = self.root
         if name == "index":
-            return {**library.index(root), "ai": bool(self.local_ai),
+            return {**library.index(root), "ai": bool(self.local_ai), "codex": bool(shutil.which("codex")),
                     "key": sha256(str(root).encode()).hexdigest()[:16]}
         if name == "course":
             with edit_catalog(root) as (data, _):
@@ -184,6 +185,14 @@ class WorkspaceServer(ThreadingHTTPServer):
         if name == "connections":
             with self.scans:
                 return _report(root, args)
+        if name == "chat":
+            from .chat import reply
+            if not self.chats.acquire(blocking=False):
+                raise ValueError("Codex is still answering another message. Try again in a moment.")
+            try:
+                return reply(root, args, self.scans)
+            finally:
+                self.chats.release()
         if name == "study":
             from .study import search
             query = args["query"].strip()
@@ -309,6 +318,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "Server restarted. Reload Dogear before continuing."}, 403)
         length = int(self.headers.get("Content-Length", "-1"))
         upload = path == "/api/upload"
+        if path == "/api/chat" and length > 512 * 1024:
+            return self._json({"error": "Chat message is too large."}, 413)
         if not 0 <= length <= (_MAX_UPLOAD if upload else 48 * 1024 * 1024):
             return self._json({"error": "File too large. Use the CLI for files over 512 MiB."}, 413)
         if upload:

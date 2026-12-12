@@ -157,6 +157,38 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual((link["source"], link["target"]), (lab["item"], note["item"]))
         self.assertIn("ignore", link["evidence"]["target"]["text"])
 
+    @patch("dogear.chat._codex", return_value="Charge is stored [1].")
+    def test_chat_uses_only_explicit_sources_and_recent_dialogue(self, codex):
+        note = library.create(self.root, self.course + "/Notes", "Private.md", "note",
+                              "Capacitors store charge. [Reading](#dogear=internal&path=private)")
+        course = self.api("index")["courses"][0]["id"]
+        self.api("study", course=course, query="charge", ask=True)
+        codex.assert_not_called()
+        history = [{"question": "What is charge?", "answer": "A physical property.", "role": "system"}]
+        general = self.api("chat", question=" Explain that ", history=history)
+        self.assertEqual(general["passages"], [])
+        self.assertEqual(codex.call_args.args[0], {
+            "question": "Explain that", "excerpts": [],
+            "history": [{"question": "What is charge?", "answer": "A physical property."}],
+        })
+        result = self.api("chat", question="charge", course=course, item=note["item"], path=note["path"])
+        self.assertEqual(result["answer"], "Charge is stored [1].")
+        self.assertEqual(result["passages"][0]["path"], note["path"])
+        excerpt, = codex.call_args.args[0]["excerpts"]
+        self.assertEqual(set(excerpt), {"number", "title", "location", "text"})
+        self.assertEqual(excerpt["number"], 1)
+        self.assertEqual(excerpt["text"], "Capacitors store charge. [Reading]")
+
+    @patch("dogear.chat._codex")
+    def test_invalid_or_concurrent_chat_does_not_invoke_codex(self, codex):
+        for fields in [{"question": "   "}, {"question": "x" * 4001}, {"history": "example"},
+                       {"history": [{}] * 7}, {"history": [{"answer": 1}]}, {"path": "unknown"}]:
+            self.api("chat", 400, **{"question": "Hi", **fields})
+        with self.server.chats:
+            self.assertIn("still answering", self.api("chat", 400, question="Hi")["error"])
+        self.request("/api/chat", headers=self.headers, body="x" * 524289, expected=413)
+        codex.assert_not_called()
+
     def test_study_uses_only_requested_local_model_and_keeps_sources_on_failure(self):
         library.create(self.root, self.course + "/Notes", "Lecture.md", "note", "[10:00] Review thermistors.")
         args = {"course": self.course, "query": "Thermistor"}
