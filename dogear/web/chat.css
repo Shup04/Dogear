@@ -20,6 +20,14 @@
 .chat-reply .de-article :is(h1,h2,h3) {font-size:15px}
 .chat-reply .de-article>:last-child {margin-bottom:0}
 .chat-reply>.hint {margin-top:8px}
+.chat-stream:not(:empty) {margin-top:18px}
+.chat-actions .soft {font-size:12px;padding:4px 8px}
+.chat-history input {width:100%}
+.chat-records {max-height:50dvh;overflow:auto;margin-top:12px}
+.chat-record {display:flex;align-items:center;gap:5px;border-bottom:1px solid var(--border)}
+.chat-record>button:first-child {flex:1;align-items:stretch;flex-direction:column;text-align:left;padding:10px 6px;gap:2px}
+.chat-record>button:last-child {color:var(--muted)}
+.chat-record>button:last-child:hover {color:var(--red)}
 .chat-sources {margin-top:10px}
 .chat-sources summary {color:var(--accent);font-size:12px}
 .chat-sources[open] summary {margin-bottom:10px}

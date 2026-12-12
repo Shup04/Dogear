@@ -1,0 +1,14 @@
+.chat-practice {margin:0 16px;flex:none;font-size:12px}
+.chat-practice summary {color:var(--accent);padding:6px 0}
+.practice-body {max-height:26dvh;overflow:auto;padding:3px 0 9px;border-bottom:1px solid var(--border)}
+.practice-row {display:flex;align-items:center;gap:8px;justify-content:space-between}
+.practice-row input {width:0;flex:1}
+.practice-row strong {font-weight:560;font-size:13px}
+.practice-row button {flex:none;padding:5px 0;color:var(--muted)}
+.practice-row button.soft {flex:1;padding-inline:6px}
+.practice-row button.primary {margin:0}
+.practice-row+small {display:block;margin-top:4px}
+.practice-body .list-row {padding:6px 0}
+@media(max-width:760px){
+    .practice-row input {font-size:16px}
+}

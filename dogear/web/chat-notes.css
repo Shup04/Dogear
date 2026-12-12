@@ -1,0 +1,7 @@
+.chat-reply .save-chat-note {margin-top:12px;font-size:12px;padding:5px 8px}
+dialog.chat-note {width:min(590px,94vw)}
+.chat-note textarea {
+    display:block;width:100%;height:clamp(125px,32dvh,380px);resize:vertical;
+    margin-top:6px;padding:10px 12px;color:var(--text);background:var(--bg);
+    border:1px solid var(--line);border-radius:6px;font:13px/1.6 var(--mono)
+}

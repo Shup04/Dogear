@@ -24,11 +24,39 @@ from pathlib import Path
 if sys.argv[1:3] == ["login", "status"]:
     print("Logged in using ChatGPT", file=sys.stderr)
     sys.exit()
+if "app-server" in sys.argv:
+    import time
+    fixture=Path(__file__).parent
+    if not (fixture/"stream").exists():
+        sys.exit(1) # exercise the compatible exec path too
+    def emit(**message):
+        print(json.dumps(message),flush=True)
+    for line in sys.stdin:
+        req=json.loads(line)
+        if "id" not in req:
+            continue
+        result={"config/read":{"config":{}},"account/read":{"account":{"type":"chatgpt"}},
+                "thread/start":{"thread":{"id":"test"}}}.get(req["method"],{})
+        emit(id=req["id"],result=result)
+        if req["method"]=="turn/start":
+            data=json.loads(req["params"]["input"][0]["text"])
+            emit(method="item/agentMessage/delta",params={"itemId":"reply","delta":"First part…"})
+            if data["question"]=="Stop early":
+                for i in range(250):
+                    time.sleep(.05)
+                    emit(method="item/agentMessage/delta",params={"itemId":"reply","delta":"."})
+                break
+            while not (fixture/"finish").exists():
+                time.sleep(.05)
+            emit(method="item/completed",params={"item":{"type":"agentMessage","id":"reply","text":"Complete answer."}})
+            emit(method="turn/completed",params={"turn":{"status":"completed"}})
+            break
+    sys.exit()
 assert "exec" in sys.argv
 data = json.load(sys.stdin)
 with Path(__file__).with_name("calls").open("a") as output:
     print(json.dumps(data), file=output)
-if data["question"] == "Simulate an error":
+if "Simulate an error" in data["question"]:
     sys.exit("private CLI diagnostic")
 elif data["history"]:
     print("A familiar example is a camera flash.")
@@ -120,6 +148,28 @@ else:
     assert.equal(course.excerpts.length,2)
     await scope.selectOption({label:fileLabel})
     await chat.getByText(question,{exact:true}).waitFor()
+
+    // Save only the current answer and bind the citation to its actual catalog file.
+    const material=JSON.parse(await scope.inputValue())
+    await button('Save to notes').click()
+    const dialog=page.locator('dialog.chat-note')
+    await shot('note')
+    assert.equal(await dialog.getByLabel('Course').inputValue(),material.course)
+    await dialog.getByLabel('Name').fill('Charge review')
+    const content=dialog.getByLabel('Note content')
+    await content.fill(await content.inputValue()+'\nCheck my lab results.')
+    await dialog.getByRole('button',{name:'Save note'}).click()
+    await page.getByRole('tab',{name:'Charge review.md'}).waitFor()
+    const saved=await readFile(join(root,'Winter','PHYS','Notes','Charge review.md'),'utf8')
+    assert.ok(saved.includes(question)&&saved.includes('stores electric charge')&&saved.includes('Check my lab results.'))
+    const sources=Array.from(saved.matchAll(/\]\(#(dogear=[^)]+)\)/g),m=>new URLSearchParams(m[1]))
+    assert.equal(sources.length,1)
+    const [source]=sources
+    assert.equal(source.get('dogear'),material.item)
+    assert.equal(source.get('path'),material.path)
+    assert.equal(source.get('at'),first.excerpts[0].location)
+    await tab.click()
+
     await input.fill('Give me an example.')
     await button('Send message').click()
     await chat.getByText(/camera flash/).waitFor()
@@ -161,8 +211,103 @@ else:
     await page.locator('#inspector').click()
     assert.equal(await toggle.getAttribute('aria-expanded'),'false')
     assert.equal(await page.locator('#inspector').getAttribute('aria-expanded'),'true')
+
+    await page.setViewportSize({width:1440,height:900})
+    await toggle.click()
+    await scope.selectOption({label:fileLabel})
+    await input.fill('')
+    const practice=chat.locator('.chat-practice')
+    await practice.locator('summary').click()
+    await practice.getByLabel('Practice topic').fill('Simulate an error')
+    await button('Start quiz').click()
+    await button('Start quiz').waitFor()
+    await chat.getByText(/Codex couldn't answer/).waitFor()
+    assert.equal(await input.inputValue(),'')
+    assert.equal(await practice.getByLabel('Practice topic').inputValue(),'Simulate an error')
+    await practice.getByLabel('Practice topic').fill('Capacitors')
+    await button('Start quiz').click()
+    const prompt=practice.getByText('Answer in chat to get feedback.')
+    await prompt.waitFor()
+    const quiz=(await calls()).at(-1)
+    assert.match(quiz.question,/on Capacitors\./)
+    assert.deepEqual(quiz.excerpts,first.excerpts)
+    await input.fill('I am not sure.')
+    await input.press('Enter')
+    await button('Needs practice').waitFor()
+    assert.deepEqual((await calls()).at(-1).excerpts,first.excerpts)
+    await shot('practice')
+    await button('Needs practice').click()
+    await practice.getByText('Saved for review').waitFor()
+    await page.reload()
+    await page.locator('#tree .course-row').first().waitFor()
+    await toggle.click()
+    await scope.waitFor()
+    await practice.getByText('Saved for review').waitFor()
+    await shot('resumed')
+    assert.equal(await scope.inputValue(),JSON.stringify(material))
+    await button('End quiz').click()
+    await button('Retry Capacitors').click()
+    await prompt.waitFor()
+    await input.fill('They store electric charge.')
+    await input.press('Enter')
+    await button('Got it').click()
+    await button('Next question').waitFor()
+    await button('End quiz').click()
+    assert.equal(await button('Retry Capacitors').count(),0)
+
+    // Starting over archives the thread. A reload must preserve the source and turns.
+    await button('New chat').click()
+    assert.equal(await chat.locator('.chat-question').count(),0)
+    await input.fill('Another capacitor question')
+    await input.press('Enter')
+    await button('Save to notes').waitFor()
+    assert.deepEqual((await calls()).at(-1).history,[])
+    const beforeReload=(await calls()).length
+    await page.reload()
+    await page.locator('#tree .course-row').first().waitFor()
+    await toggle.click()
+    const historyButton=name=>page.locator('#dialog').getByRole('button',{name,exact:true})
+    const archived=historyButton('Open chat · '+quiz.question)
+    await button('Chat history').click()
+    await shot('history')
+    await page.getByLabel('Search chats').fill('They store electric charge.')
+    assert.equal(await page.locator('.chat-record').count(),1)
+    await archived.click()
+    await chat.getByText('They store electric charge.',{exact:true}).waitFor()
+    assert.deepEqual(JSON.parse(await scope.inputValue()),material)
+    assert.equal((await calls()).length,beforeReload)
+    await button('New chat').click()
+    assert.equal(await chat.locator('.chat-question').count(),0)
+    await button('Chat history').click()
+    await historyButton('Delete chat · '+quiz.question).click()
+    await historyButton('Delete chat').click()
+    if(!await page.locator('#dialog').isVisible())await button('Chat history').click()
+    await historyButton('Open chat · '+course.question).waitFor()
+    assert.equal(await archived.count(),0)
+    await page.reload()
+    await page.locator('#tree .course-row').first().waitFor()
+    await toggle.click()
+    await button('Chat history').click()
+    await historyButton('Open chat · '+course.question).waitFor()
+    assert.equal(await archived.count(),0)
+    await page.keyboard.press('Escape')
+    await button('New chat').click()
+    await writeFile(join(bin,'stream'),'')
+    await input.fill('Test streaming')
+    await input.press('Enter')
+    await chat.locator('.chat-stream').filter({hasText:'First part…'}).waitFor()
+    assert.ok(await button('Stop generating').isVisible())
+    await writeFile(join(bin,'finish'),'')
+    await chat.getByText('Complete answer.').waitFor()
+    await input.fill('Stop early')
+    await input.press('Enter')
+    await chat.locator('.chat-stream:not(:empty)').waitFor()
+    await button('Stop generating').click()
+    await chat.getByText(/Stopped\. Edit/).waitFor()
+    assert.equal(await input.inputValue(),'Stop early')
+    assert.equal(await chat.locator('.chat-question').count(),1)
     assert.deepEqual(errors,[])
-    console.log('Study chat, source links, follow-ups, mobile and fresh conversations passed.')
+    console.log('Study chat, sources, saved notes, practice, mobile and chat history passed.')
 } finally {
     await browser?.close()
     if(server&&server.exitCode===null) {

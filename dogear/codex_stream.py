@@ -11,6 +11,27 @@ class _ProtocolError(Exception):
     pass
 
 
+def legacy(command, directory, env, payload, emit):
+    """Keep the Stop button working with CLI versions that only return a final reply."""
+    with subprocess.Popen(command, cwd=directory, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as process:
+        data = json.dumps(payload).encode()
+        deadline = monotonic() + 120
+        try:
+            while True:
+                try:
+                    output, _ = process.communicate(data, timeout=1)
+                    return subprocess.CompletedProcess(command, process.returncode, output)
+                except subprocess.TimeoutExpired:
+                    if monotonic() >= deadline:
+                        raise
+                    data = None
+                    emit("")
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def _events(process, emit):
     # Read from the descriptor so a partial JSON line can't block cancellation.
     deadline = monotonic() + 15
@@ -87,7 +108,7 @@ def stream(command, directory, env, payload, emit):
             # Unlike exec, app-server reads user config. Disable each connector
             # explicitly: an empty table would merge with the configured ones.
             config = request("config/read", {"includeLayers": False}, 3)["config"]
-            disabled = {name: {"enabled": False} for name in config.get("mcp_servers", {})}
+            disabled = {name: {"enabled": False} for name in config.get("mcp_servers") or {}}
             thread = request("thread/start", {
                 "ephemeral": True, "cwd": directory, "approvalPolicy": "never", "sandbox": "read-only",
                 "config": {"mcp_servers": disabled},

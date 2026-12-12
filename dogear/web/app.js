@@ -541,7 +541,6 @@ async function start(){
     $('#find').onclick=$('#addTab').onclick=()=>search()
     $('#settings').onclick=preferences
     $('#keys').onclick=shortcuts
-    $('#chat').onclick=toggleChat
     $('#inspector').onclick=()=>{
         showContext(S.current===graph?S.selected:S.current.item,$('#context').hidden||!!$('#context.chat-open'))
         $('#context .side-heading button')?.focus()
@@ -560,6 +559,7 @@ async function start(){
         if(S.tabs.some(t=>t.controller?.dirty?.())){e.preventDefault();e.returnValue=true}
     })
     await refresh()
+    $('#chat').onclick=toggleChat
     addTab(graph)
     window.addEventListener('pagehide',()=>{S.pref.seen=Date.now()/1000;persist()})
 }

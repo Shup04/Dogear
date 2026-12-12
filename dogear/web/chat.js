@@ -1,8 +1,11 @@
 import './chat.css'
-import { $,S,api,el,button,icon,base,orderedCourses,courseTitle,notify } from './ui.js'
+import { $,S,el,button,icon,base,orderedCourses,courseTitle,notify } from './ui.js'
 import { openContext,showContext,citedAnswer,passage } from './study-ui.js'
+import { loadChats,lastChat,storeChat,chatHistory } from './chat-history.js'
+import { practice } from './practice.js'
+import { saveNoteButton } from './chat-notes.js'
 
-// Each material has its own conversation. Keep drafts and answers only in this tab.
+// Each material has a separate active conversation. Unsent drafts stay in memory.
 const conversations=new Map()
 const tabKey=tab=>JSON.stringify({course:S.items.get(tab.item).course,item:tab.item,path:tab.path||undefined})
 let panel,scope
@@ -11,8 +14,37 @@ function closeOverlay(){
     if(innerWidth<=1090)showContext(null,false)
 }
 
-async function appendAnswer(log,result,scoped){
+async function receive(payload,signal,delta){
+    const res=await fetch('/api/chat',{method:'POST',signal,headers:{
+        'Content-Type':'application/json','X-Dogear':$('meta[name=dogear]').content,
+        Accept:'application/x-ndjson'
+    },body:JSON.stringify(payload)})
+    if(!res.headers.get('content-type')?.includes('ndjson')){
+        const data=await res.json()
+        if(data.error)throw Error(data.error)
+        return data
+    }
+    const reader=res.body.getReader()
+    const decoder=new TextDecoder()
+    let pending=''
+    for(;;){
+        const {value,done}=await reader.read()
+        if(done)throw Error('Connection interrupted. Try again.')
+        pending+=decoder.decode(value,{stream:true})
+        const lines=pending.split('\n')
+        pending=lines.pop()
+        for(const line of lines){
+            const event=JSON.parse(line)
+            if(event.error)throw Error(event.error)
+            if(event.answer)return event
+            if(event.delta)delta(event.delta)
+        }
+    }
+}
+
+async function appendAnswer(log,result,material){
     const reply=el('div','chat-reply')
+    log.append(reply)
     const label=el('strong','','Codex')
     label.prepend(icon('MessageSquareQuote',15))
     reply.append(label)
@@ -37,12 +69,15 @@ async function appendAnswer(log,result,scoped){
             if(sources.open)list.replaceChildren(...result.passages.map((p,i)=>passage(p,i+1,closeOverlay)))
         }
         reply.append(sources)
-    }else if(scoped)reply.append(el('p','hint','No matching excerpts. This reply uses the chat and general knowledge.'))
-    log.append(reply)
-    log.scrollTop=reply.offsetTop-12
+    }else if(material.course)reply.append(el('p','hint','No matching excerpts. This reply uses the chat and general knowledge.'))
+    reply.append(saveNoteButton(result,material))
+    return reply
 }
 
-function conversation(material){
+function conversation(state){
+    const {key,turns}=state
+    const material=JSON.parse(key)
+    const save=()=>storeChat(state)
     const thread=el('div','chat-thread')
     const log=el('div','chat-log')
     log.setAttribute('role','log')
@@ -54,9 +89,11 @@ function conversation(material){
     input.maxLength=4000
     input.placeholder='Ask a study question…'
     input.setAttribute('aria-label','Message Codex')
-    const history=[]
     const scoped=!!material.course
     const send=button('ArrowUp','Send message',()=>form.requestSubmit(),'','primary')
+    let controller
+    const stop=button('X','Stop generating',()=>controller?.abort(),'Stop','soft')
+    stop.hidden=true
     const status=el('p','chat-status')
     status.setAttribute('role','status')
     const target=material.path?'file':material.item?'item':'course'
@@ -66,20 +103,31 @@ function conversation(material){
         'OpenAI receives your message and recent chat. No library excerpts are sent.')
     const composer=el('div','chat-composer')
     const actions=el('div','chat-actions')
-    actions.append(el('small','','Shift + Enter for a new line'),send)
+    actions.append(el('small','','Shift + Enter for a new line'),send,stop)
     composer.append(input,actions)
     form.append(status,composer,notice)
     thread.append(log,form)
     log.append(start)
 
+    if(turns.length){
+        start.hidden=true
+        input.placeholder='Ask a follow-up…'
+        const answers=turns.map(turn=>{
+            log.append(el('p','chat-question',turn.question))
+            return appendAnswer(log,turn,material)
+        })
+        Promise.all(answers).then(()=>log.scrollTop=log.scrollHeight)
+    }
     if(!S.data.codex){
         const outdated=S.data.codex===undefined
         start.append(el('h2','',outdated?'Restart Dogear':'Connect Codex'),
             el('p','hint',outdated?'The running server doesn’t support study chat. Restart Dogear and reload this page.':
                 'Dogear couldn’t find codex on its PATH or in ~/.local/bin. Install the Codex CLI, run codex login to sign in with ChatGPT, then reload this page.'))
+        start.hidden=false
         form.hidden=true
-        return {thread,input}
+        return {thread,input,state}
     }
+    thread.prepend(practice({key,input,send:sendQuestion,save,state}))
     start.append(el('h2','',scoped?'How would you like to study?':'What are you studying?'),
         el('p','hint','Codex uses your ChatGPT sign-in. '+(scoped?'Follow the numbered sources to check an answer.':
             'Choose an open file or course to include your materials.')))
@@ -113,15 +161,21 @@ function conversation(material){
         form.requestSubmit()
     }
     send.disabled=true
-    form.onsubmit=async e=>{
+    form.onsubmit=e=>{
         e.preventDefault()
-        const question=input.value.trim()
-        if(!question||input.readOnly)return
+        sendQuestion(input.value.trim())
+    }
+    async function sendQuestion(question){
+        if(!question||input.readOnly)return false
+        const draft=input.value
+        controller=new AbortController()
         const message=el('p','chat-question',question)
+        const partial=el('div','prose chat-stream')
         start.hidden=true
-        log.append(message)
+        log.append(message,partial)
         log.scrollTop=log.scrollHeight
-        input.readOnly=send.disabled=scope.disabled=reset.disabled=true
+        input.readOnly=send.hidden=scope.disabled=reset.disabled=historyButton.disabled=true
+        stop.hidden=false
         input.value=''
         input.oninput()
         status.classList.remove('error')
@@ -129,41 +183,71 @@ function conversation(material){
         try{
             const tab=material.path&&S.tabs.find(t=>t.path===material.path)
             await tab?.controller?.flush?.()
-            const result=await api('chat',{...material,question,history})
-            await appendAnswer(log,result,scoped)
-            history.push({question,answer:result.answer.slice(0,6000)})
-            if(history.length>6)history.shift()
+            const history=turns.slice(-6).map(t=>({question:t.question,answer:t.answer.slice(0,6000)}))
+            const atEnd=()=>log.scrollTop+log.clientHeight>=log.scrollHeight-50
+            const practiceAnswer=state.practice.stage==='answer'
+            const result=await receive({...material,question,history,practiceAnswer},controller.signal,text=>{
+                const follow=atEnd()
+                status.textContent='Codex is answering…'
+                partial.append(text)
+                if(follow)log.scrollTop=log.scrollHeight
+            })
+            const follow=atEnd()
+            const position=log.scrollTop
+            const turn={question,...result}
+            partial.remove()
+            const reply=await appendAnswer(log,turn,material)
+            log.scrollTop=follow?reply.offsetTop-12:position
+            turns.push(turn)
+            input.dispatchEvent(new Event('answered'))
+            save()
             input.placeholder='Ask a follow-up…'
             status.textContent=''
+            return true
         }catch(error){
+            partial.remove()
             message.remove()
-            start.hidden=!!history.length
-            input.value=question
-            status.classList.add('error')
-            status.textContent=error.message
+            start.hidden=!!turns.length
+            input.value=draft
+            status.classList.toggle('error',!controller.signal.aborted)
+            status.textContent=controller.signal.aborted?'Stopped. Edit your question or try again.':error.message
+            return false
         }finally{
-            input.readOnly=scope.disabled=reset.disabled=false
+            stop.hidden=true
+            input.readOnly=send.hidden=scope.disabled=reset.disabled=historyButton.disabled=false
             input.oninput()
             if(document.activeElement===document.body&&thread.isConnected)input.focus()
         }
     }
-    return {thread,input}
+    return {thread,input,state}
 }
 
-function selectThread(){
+function selectThread(stored,blank=false){
     const key=scope.value
-    if(!conversations.has(key))conversations.set(key,conversation(JSON.parse(key)))
-    const active=conversations.get(key)
     scope.title=scope.selectedOptions[0].text
+    if(blank||stored||!conversations.has(key)){
+        const state=stored||(!blank&&lastChat(key))||{id:crypto.randomUUID(),key,label:scope.title,turns:[]}
+        conversations.set(key,conversation(state))
+    }
+    const active=conversations.get(key)
     panel.replaceChildren(scope,active.thread)
     active.input.focus()
     return active.input
 }
 
 const reset=button('Plus','New chat',()=>{
-    conversations.delete(scope.value)
-    selectThread()
+    storeChat(conversations.get(scope.value).state,true)
+    selectThread(null,true)
 },'New chat')
+const historyButton=button('Clock3','Chat history',()=>chatHistory(row=>{
+    if(!Array.from(scope.options).some(o=>o.value===row.key))scope.add(new Option(row.label,row.key))
+    scope.value=row.key
+    selectThread(conversations.get(row.key)?.state.id===row.id?null:row)
+},row=>{
+    if(conversations.get(row.key)?.state.id!==row.id)return
+    conversations.delete(row.key)
+    if(scope.value===row.key)selectThread()
+}))
 
 export function updateMaterials(){
     if(!panel)return
@@ -184,7 +268,9 @@ export function updateMaterials(){
     // Following a citation or closing a tab must never broaden the next message's scope.
     if(selected&&!options.has(selected.value))options.set(selected.value,selected.text)
     scope.replaceChildren(...Array.from(options,([key,label])=>new Option(label,key)))
-    scope.value=selected?.value||current||'{}'
+    const last=lastChat()
+    if(!selected&&!current&&last&&!options.has(last.key))scope.add(new Option(last.label,last.key))
+    scope.value=selected?.value||current||last?.key||'{}'
     scope.title=scope.selectedOptions[0].text
 }
 
@@ -193,16 +279,17 @@ export function toggleChat(){
     showChat()
 }
 
-function showChat(key){
+async function showChat(key){
+    await loadChats()
     S.clearEdge()
     const body=openContext('Study chat',true,true)
     if(!panel){
         panel=el('div','study-chat')
         scope=el('select')
         scope.setAttribute('aria-label','Study material')
-        scope.onchange=selectThread
+        scope.onchange=()=>selectThread()
     }
-    $('#context .side-heading button').before(reset)
+    $('#context .side-heading button').before(historyButton,reset)
     body.replaceWith(panel)
     updateMaterials()
     if(key&&!scope.disabled)scope.value=key
@@ -210,7 +297,7 @@ function showChat(key){
 }
 
 export function fileChatButton(tab){
-    const ask=button('MessageSquareQuote','Chat about this file or selected text',()=>{
+    const ask=button('MessageSquareQuote','Chat about this file or selected text',async()=>{
         if(!S.items.has(tab.item))return notify('This file is no longer in the catalog.')
         const selection=window.getSelection()
         const editor=$('.de-input',tab.content)
@@ -220,7 +307,7 @@ export function fileChatButton(tab){
         }else if(selection&&tab.content.contains(selection.anchorNode)&&tab.content.contains(selection.focusNode)){
             text=selection.toString()
         }
-        const input=showChat(tabKey(tab))
+        const input=await showChat(tabKey(tab))
         if(input.readOnly)return notify('Wait for the current answer before switching files.')
         if(!text.trim()||!S.data.codex)return
         // Show the quote as an editable draft. Never send on selection or include internal citation URLs.

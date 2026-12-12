@@ -67,13 +67,15 @@ def _codex(payload, emit=None):
             if status.returncode or b"logged in using chatgpt" not in status.stdout.lower():
                 raise ValueError(_LOGIN)
             if emit:
-                from .codex_stream import stream
+                from .codex_stream import legacy, stream
                 answer = stream(_command(executable, streaming=True), directory, env, payload, emit)
                 if answer is not None:
                     return answer
-            result = subprocess.run(_command(executable), cwd=directory, env=env, timeout=120,
-                                    input=json.dumps(payload).encode(), stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL)
+                result = legacy(_command(executable), directory, env, payload, emit)
+            else:
+                result = subprocess.run(_command(executable), cwd=directory, env=env, timeout=120,
+                                        input=json.dumps(payload).encode(), stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise ValueError("Codex timed out. Try again or ask a shorter question.") from None
     except (BrokenPipeError, ConnectionResetError):
@@ -101,8 +103,14 @@ def reply(root, args, scans, emit=None):
                for t in turns]
     passages = []
     if args.get("course") is not None or args.get("item") is not None or args.get("path") is not None:
+        # Check a practice attempt against the question's sources even when the
+        # learner's answer contains no matching keywords.
+        topic = question
+        if (args.get("practiceAnswer") is True and history
+                and history[-1]["question"].startswith("Quiz me one question at a time")):
+            topic = history[-1]["question"]
         with scans:
-            passages = study.chat_sources(root, args.get("course"), question, item=args.get("item"),
+            passages = study.chat_sources(root, args.get("course"), topic, item=args.get("item"),
                                           path=args.get("path"), previous=[t["question"] for t in history])
     # Keep paths, catalog IDs and internal citation destinations on this computer.
     excerpts = [{"number": n, "title": p["title"][:200], "location": p["location"][:200],

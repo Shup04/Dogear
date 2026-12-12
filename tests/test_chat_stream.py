@@ -5,7 +5,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from dogear.codex_stream import stream
+from dogear.codex_stream import legacy, stream
 
 
 # A disposable JSONL peer. No installed Codex, credentials or network are involved.
@@ -129,5 +129,16 @@ class ChatStreamTests(unittest.TestCase):
 
         with self.assertRaises(BrokenPipeError):
             self.run_peer("cancel", disconnected)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(int((self.folder / "pid").read_text()), os.WNOHANG)
+
+    def test_stop_while_waiting_for_a_legacy_cli(self):
+        script = "import os,time; print(os.getpid(),file=open('pid','w')); time.sleep(30)"
+
+        def disconnected(_delta):
+            raise BrokenPipeError
+
+        with self.assertRaises(BrokenPipeError):
+            legacy([sys.executable, "-c", script], str(self.folder), {}, self.payload, disconnected)
         with self.assertRaises(ChildProcessError):
             os.waitpid(int((self.folder / "pid").read_text()), os.WNOHANG)
