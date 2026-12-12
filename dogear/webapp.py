@@ -150,7 +150,7 @@ class WorkspaceServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
 
-    def action(self, name, args):
+    def action(self, name, args, *, emit=None):
         root = self.root
         if name == "index":
             from .chat import find_codex
@@ -191,7 +191,7 @@ class WorkspaceServer(ThreadingHTTPServer):
             if not self.chats.acquire(blocking=False):
                 raise ValueError("Codex is still answering another message. Try again in a moment.")
             try:
-                return reply(root, args, self.scans)
+                return reply(root, args, self.scans, emit)
             finally:
                 self.chats.release()
         if name == "study":
@@ -240,7 +240,11 @@ class Handler(BaseHTTPRequestHandler):
     def _headers(self, status, mime, length, extra=None):
         self.send_response(status)
         self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(length))
+        if length is None:
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        else:
+            self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -314,6 +318,24 @@ class Handler(BaseHTTPRequestHandler):
         with asset.open("rb") as stream:
             self._stream(stream, mimetypes.guess_type(asset.name)[0] or "application/octet-stream")
 
+    def _chat(self, args):
+        self._headers(200, "application/x-ndjson; charset=utf-8", None)
+
+        def write(event):
+            self.wfile.write(json.dumps(event).encode() + b"\n")
+
+        try:
+            result = self.server.action("chat", args, emit=lambda text: write({"delta": text}))
+            write(result)
+        except ValueError as error:
+            write({"error": str(error)})
+        except (KeyError, TypeError, IndexError, AttributeError):
+            write({"error": "Missing or invalid chat fields."})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except OSError:
+            write({"error": "Unable to read the selected material or start Codex."})
+
     def _post(self, path, params):
         if not secrets.compare_digest(self.headers.get("X-Dogear", ""), self.server.token):
             return self._json({"error": "Server restarted. Reload Dogear before continuing."}, 403)
@@ -334,6 +356,8 @@ class Handler(BaseHTTPRequestHandler):
         args = json.loads(body)
         if not isinstance(args, dict):
             raise ValueError("Expected a JSON object")
+        if path == "/api/chat" and self.headers.get("Accept") == "application/x-ndjson":
+            return self._chat(args)
         self._json(self.server.action(path[5:], args))
 
     def _request(self, handle):
