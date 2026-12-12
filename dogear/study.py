@@ -204,8 +204,47 @@ def _rank(rows, query, semantic, items):
             yield related, score, i
 
 
+_OVERVIEW = re.compile(
+    r"(?:can you |could you |please )?(?:quiz me(?: one question at a time)?|summari[sz]e|"
+    r"(?:give me a )?summary|explain|help me study)"
+    r"(?: (?:on |of )?(?:this|that|these|the|my|it)(?: (?:course|document|file|notes|materials?|"
+    r"main ideas?|key ideas?))?)?(?: with an example)?[.!?]*")
+_FOLLOW_UP = re.compile(
+    r"(?:can you |could you |please )?(?:why|how|tell me more|(?:give|show)(?: me)? (?:an?|another) "
+    r"(?:example|hint)|explain (?:that|it)(?: again| more simply)?|make (?:it|that) simpler)[.!?]*")
+
+
+def _sample(rows, limit):
+    """Spread a broad study prompt across the material, skipping duplicate or empty lines."""
+    unique = {}
+    for i, row in enumerate(rows):
+        key = _content(row.text)
+        if key and any(c.isalnum() for c in key):
+            unique.setdefault(key, i)
+    indexes = list(unique.values())
+    if len(indexes) > limit:
+        step = (len(indexes) - 1) / max(1, limit - 1)
+        indexes = [indexes[round(n * step)] for n in range(limit)]
+    for i in indexes:
+        yield False, 1, i
+
+
+def chat_sources(root, course, query, *, item=None, path=None, previous=""):
+    """Return up to six excerpts from an explicitly selected course, item or file."""
+    if path is not None and (item is None or not isinstance(path, str) or not path):
+        raise ValueError("Choose a file on the selected material.")
+    if previous and isinstance(query, str) and _FOLLOW_UP.fullmatch(_plain(query)):
+        query = previous
+    result = _search(root, course, query, limit=6, chat=True, item_id=item, path=path)
+    return result["passages"]
+
+
 def search(root, course, query, *, exclude=None, limit=12, semantic=True):
     """Find cited course passages, optionally leaving out the current draft."""
+    return _search(root, course, query, exclude=exclude, limit=limit, semantic=semantic)
+
+
+def _search(root, course, query, *, limit, exclude=None, semantic=True, chat=False, item_id=None, path=None):
     if not isinstance(query, str) or not query.strip():
         raise ValueError("Enter a question or a search phrase.")
     if not isinstance(course, str) or not course:
@@ -214,19 +253,25 @@ def search(root, course, query, *, exclude=None, limit=12, semantic=True):
         raise ValueError("Choose a result limit between 1 and 100.")
     data = read_catalog(root)
     selected = select_course(data, course)
+    if chat and selected["id"] != course:
+        raise ValueError("Choose a course by its ID.")
     items = {item["id"]: item for item in data["items"]
              if item["course"] == selected["id"] and item["id"] != exclude
+             and (item_id is None or item["id"] == item_id)
              and (not exclude or item["path"] != exclude)
              and item.get("moodle", {}).get("details", {}).get("visible") is not False}
+    if item_id is not None and not items:
+        raise ValueError("Choose a visible material in the selected course.")
     collected, coverage = collect(root, {selected["id"]: selected}, items.values())
     rows = []
     for row in collected:
         if row.location == "title":
             if items[row.item].get("asides"):
                 items[row.item] = {**items[row.item], "title": row.text}
-        elif not exclude or row.path != exclude:
+        elif (not exclude or row.path != exclude) and (path is None or row.path == path):
             rows.append(row)
-    ranked = _rank(rows, _plain(query), semantic, items)
+    query = _plain(query)
+    ranked = _sample(rows, limit) if chat and _OVERVIEW.fullmatch(query) else _rank(rows, query, semantic, items)
 
     # Prefer multiple sources over several nearly identical pages of one
     # source while keeping all direct hits ahead of expanded suggestions.
