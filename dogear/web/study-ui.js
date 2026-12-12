@@ -101,23 +101,30 @@ export function passage(p,index,close){
     return div
 }
 
-function citedAnswer(found,results,close){
-    // Model output is plain text. Resolve only numbered references to
-    // excerpts actually supplied to the local model.
-    const answer=el('p','prose answer')
-    let offset=0,unmatched=false,linked=false
-    for(const ref of found.answer.matchAll(/\[(\d+)\]/g)){
-        const n=Number(ref[1])
-        const p=n>0&&n<=6&&found.passages[n-1]
-        if(!p){unmatched=true;continue}
-        const b=button(null,'Open source '+n+' · '+p.title,()=>{close();openSource(p)},ref[0],'answer-cite')
-        answer.append(found.answer.slice(offset,ref.index),b)
-        offset=ref.index+ref[0].length
-        linked=true
+export function citedAnswer(found,results,close,formatted){
+    const answer=formatted||el('p','prose answer',found.answer)
+    // Only link numbers from the current response, outside code and equations.
+    const walker=document.createTreeWalker(answer,NodeFilter.SHOW_TEXT)
+    const nodes=[]
+    while(walker.nextNode())if(walker.currentNode.data.includes('['))nodes.push(walker.currentNode)
+    let unmatched=false,linked=false
+    for(const node of nodes){
+        if(node.parentElement.closest('code,pre,.katex'))continue
+        let offset=0
+        const text=node.data
+        for(const ref of text.matchAll(/\[(\d+)\]/g)){
+            const n=Number(ref[1])
+            const p=n>0&&n<=6&&found.passages[n-1]
+            if(!p){unmatched=true;continue}
+            const b=button(null,'Open source '+n+' · '+p.title,()=>{close();openSource(p)},ref[0],'answer-cite')
+            node.before(text.slice(offset,ref.index),b)
+            offset=ref.index+ref[0].length
+            linked=true
+        }
+        node.data=text.slice(offset)
     }
-    answer.append(found.answer.slice(offset))
     results.append(answer)
-    if(!linked||unmatched)results.append(hint(!linked?'The answer has no usable citations. Check the passages below.':
+    if(found.passages.length&&(!linked||unmatched))results.append(hint(!linked?'The answer has no usable citations. Check the passages below.':
         'Some citations do not match the supplied passages. Check the sources below.'))
 }
 
@@ -388,15 +395,18 @@ export function assignmentTools(actions,item){
     },done?'Reopen':'Mark done','soft'))
 }
 
-export function openContext(title,show=true){
+export function openContext(title,show=true,chat=false){
     S.mapFilter(null)
     const side=$('#context')
     const inside=side.contains(document.activeElement)
-    if(show&&side.hidden)S.contextTrigger=document.activeElement
+    if(show&&(side.hidden||chat!==side.classList.contains('chat-open')))S.contextTrigger=document.activeElement
     if(show&&innerWidth<=760)S.setExplorer(false)
     side.hidden=!show
     side.replaceChildren()
-    $('#inspector').classList.toggle('chosen',show)
+    side.classList.toggle('chat-open',chat)
+    side.setAttribute('aria-label',chat?'Study chat':'Connections')
+    $('#chat').classList.toggle('chosen',chat)
+    $('#inspector').classList.toggle('chosen',show&&!chat)
     S.syncPanels()
     if(!show){
         if(inside){
@@ -409,7 +419,8 @@ export function openContext(title,show=true){
         return
     }
     const head=el('div','side-heading')
-    head.append(icon('GitFork'),el('strong','',title),button('X','Close connections',()=>showContext(null,false)))
+    head.append(icon(chat?'MessageSquareQuote':'GitFork'),el('strong','',title),
+        button('X',chat?'Close study chat':'Close connections',()=>showContext(null,false)))
     const body=el('div','context-body')
     side.append(head,body)
     if(innerWidth<=760||inside)$('button',head).focus({preventScroll:true})

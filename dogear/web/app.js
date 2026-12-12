@@ -11,6 +11,7 @@ import { expandPeriod } from './courses.js'
 import { initTree,renderTree,create,reveal } from './tree.js'
 import { mountGraph } from './graph.js'
 import { showContext,collection,search,openSource,suggest,preferences,shortcuts,assignmentTools } from './study-ui.js'
+import { toggleChat,updateMaterials } from './chat.js'
 
 for (const b of document.querySelectorAll('[data-icon]')){
     b.prepend(icon(b.dataset.icon,17))
@@ -155,6 +156,7 @@ async function refresh(update=true){
         if(renamed)tabbar()
         renderTree()
         renderGraph()
+        updateMaterials()
         scanGraph()
         if(update)S.current?.update?.()
     })().finally(()=>{refreshing=null})
@@ -219,7 +221,8 @@ function activate(tab,record=true) {
     if(mobile.matches) setExplorer(false)
     arrange()
     renderTree()
-    if(!$('#context').hidden)showContext(tab===graph?S.selected:tab.item,!mobile.matches)
+    if($('#context.chat-open')&&!mobile.matches)updateMaterials()
+    else if(!$('#context').hidden)showContext(tab===graph?S.selected:tab.item,!mobile.matches)
     if(tab.update)tab.update()
     return tab
 }
@@ -470,7 +473,9 @@ function syncPanels(){
     const context=!$('#context').hidden
     $('#work').inert=mobile.matches&&(explorer||context)
     $('#explore').setAttribute('aria-expanded',explorer)
-    $('#inspector').setAttribute('aria-expanded',context)
+    const chat=!!$('#context.chat-open')
+    $('#chat').setAttribute('aria-expanded',chat)
+    $('#inspector').setAttribute('aria-expanded',context&&!chat)
 }
 function setExplorer(on) {
     if(on&&mobile.matches&&!$('#context').hidden)showContext(null,false)
@@ -536,8 +541,9 @@ async function start(){
     $('#find').onclick=$('#addTab').onclick=()=>search()
     $('#settings').onclick=preferences
     $('#keys').onclick=shortcuts
+    $('#chat').onclick=toggleChat
     $('#inspector').onclick=()=>{
-        showContext(S.current===graph?S.selected:S.current.item,$('#context').hidden)
+        showContext(S.current===graph?S.selected:S.current.item,$('#context').hidden||!!$('#context.chat-open'))
         $('#context .side-heading button')?.focus()
     }
     $('#refresh').onclick=async()=>{await refresh();notify('Workspace refreshed')}
