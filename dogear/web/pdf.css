@@ -1,0 +1,94 @@
+.pdf-view {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px var(--font);
+}
+.pdf-tools, .pdf-find {
+    display: flex;
+    flex-shrink: 0;
+    gap: 4px;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    padding: 7px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+.pdf-view button {
+    display: grid;
+    place-items: center;
+    height: 30px;
+    min-width: 30px;
+    padding-inline: 6px;
+    border-radius: 5px;
+}
+.pdf-view button:enabled:hover { background: var(--hover); color: var(--text); }
+.pdf-view button[aria-pressed="true"] { color: var(--accent); background: var(--active); }
+.pdf-view button:disabled { opacity: .45; cursor: default; }
+.pdf-view input {
+    width: 46px;
+    height: 27px;
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    text-align: center;
+}
+.pdf-find input { width: clamp(110px, 34%, 300px); text-align: left; padding-inline: 8px; }
+.pdf-find span { margin-inline: 4px; font-size: 12px; }
+.pdf-view :is(button, input):focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.pdf-separator { height: 18px; width: 1px; margin-inline: 6px; background: var(--border); }
+.pdf-scroll {
+    flex: 1;
+    overflow: auto;
+    padding: 15px;
+    scrollbar-color: var(--border) transparent;
+    outline-offset: -2px;
+    outline-color: var(--accent);
+}
+.pdf-status { display: block; color: var(--muted); margin: 26px auto; text-align: center; }
+.pdf-paper {
+    position: relative;
+    background: white;
+    margin-inline: auto;
+    box-shadow: 0 6px 16px #09060d44;
+}
+.pdf-paper canvas { display: block; width: 100%; height: 100%; }
+
+/* TextLayer emits positions, scale and font variables in PDF page coordinates. */
+.pdf-text {
+    position: absolute;
+    inset: 0;
+    overflow: clip;
+    transform-origin: top left;
+    line-height: 1;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-size-adjust: none;
+    forced-color-adjust: none;
+    --scale-round-x: 1px;
+    --scale-round-y: 1px;
+    --min-font-size: 1;
+}
+.pdf-text[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.pdf-text[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.pdf-text[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.pdf-text :is(span, br) {
+    position: absolute;
+    white-space: pre;
+    transform-origin: top left;
+    transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size)));
+    font-size: calc(var(--total-scale-factor) * var(--min-font-size) * var(--font-height, 0px));
+    color: transparent;
+    user-select: text;
+    cursor: text;
+}
+.pdf-text mark { color: transparent; background-color: #ff994f88; }
+.pdf-text ::selection { color: transparent; background: #8d5cdf66; }
