@@ -73,6 +73,20 @@ else:
     assert.match(fileLabel,/Charge\.md.*PHYS/)
     await shot('open')
 
+    const quote=page.getByRole('button',{name:'Chat about this file or selected text'})
+    await scope.selectOption({label:'No materials'})
+    await page.locator('.de-input').selectText()
+    await quote.click()
+    assert.equal(await scope.locator('option:checked').textContent(),fileLabel)
+    assert.match(await input.inputValue(),/> Capacitors store electric charge\./)
+    await input.fill('')
+    await page.getByRole('button',{name:'Preview',exact:true}).click()
+    await page.locator('.de-article p').selectText()
+    await quote.click()
+    assert.match(await input.inputValue(),/> Capacitors store electric charge\./)
+    await page.getByRole('button',{name:'Write',exact:true}).click()
+    assert.equal(await chat.locator('.chat-question').count(),0)
+
     const question='What are capacitors?'
     await input.fill(question)
     await input.press('Shift+Enter')

@@ -1,9 +1,10 @@
 import './chat.css'
-import { $,S,api,el,button,icon,base,orderedCourses,courseTitle } from './ui.js'
+import { $,S,api,el,button,icon,base,orderedCourses,courseTitle,notify } from './ui.js'
 import { openContext,showContext,citedAnswer,passage } from './study-ui.js'
 
 // Each material has its own conversation. Keep drafts and answers only in this tab.
 const conversations=new Map()
+const tabKey=tab=>JSON.stringify({course:S.items.get(tab.item).course,item:tab.item,path:tab.path||undefined})
 let panel,scope
 
 function closeOverlay(){
@@ -154,6 +155,7 @@ function selectThread(){
     scope.title=scope.selectedOptions[0].text
     panel.replaceChildren(scope,active.thread)
     active.input.focus()
+    return active.input
 }
 
 const reset=button('Plus','New chat',()=>{
@@ -170,7 +172,7 @@ export function updateMaterials(){
         const item=S.items.get(tab.item)
         const course=S.courses.get(item?.course)
         if(!course)continue
-        const key=JSON.stringify({course:item.course,item:item.id,path:tab.path||undefined})
+        const key=tabKey(tab)
         if(tab===S.current&&tab.path)current=key
         const duplicate=tab.path&&S.tabs.some(t=>t!==tab&&t.path&&base(t.path)===base(tab.path))
         const name=tab.path?'File · '+(duplicate?tab.path:base(tab.path)):'Item · '+(item.display||item.title)
@@ -186,6 +188,10 @@ export function updateMaterials(){
 
 export function toggleChat(){
     if($('#context.chat-open'))return showContext(null,false)
+    showChat()
+}
+
+function showChat(key){
     S.clearEdge()
     const body=openContext('Study chat',true,true)
     if(!panel){
@@ -197,5 +203,35 @@ export function toggleChat(){
     $('#context .side-heading button').before(reset)
     body.replaceWith(panel)
     updateMaterials()
-    selectThread()
+    if(key&&!scope.disabled)scope.value=key
+    return selectThread()
+}
+
+export function fileChatButton(tab){
+    const ask=button('MessageSquareQuote','Chat about this file or selected text',()=>{
+        if(!S.items.has(tab.item))return notify('This file is no longer in the catalog.')
+        const selection=window.getSelection()
+        const editor=$('.de-input',tab.content)
+        let text=''
+        if(editor&&editor===document.activeElement){
+            text=editor.value.slice(editor.selectionStart,editor.selectionEnd)
+        }else if(selection&&tab.content.contains(selection.anchorNode)&&tab.content.contains(selection.focusNode)){
+            text=selection.toString()
+        }
+        const input=showChat(tabKey(tab))
+        if(input.readOnly)return notify('Wait for the current answer before switching files.')
+        if(!text.trim()||!S.data.codex)return
+        // Show the quote as an editable draft. Never send on selection or include internal citation URLs.
+        const quote=text.trim().replace(/\]\(#dogear=[^\s)]*\)/gi,']').replace(/^/gm,'> ')
+        const existing=input.value.trim()
+        const prompt=existing||'Explain this passage in simpler terms.'
+        const draft=prompt+'\n\n'+quote
+        if(draft.length>input.maxLength)return notify('Select a shorter passage to fit the 4,000-character limit.')
+        input.value=draft
+        input.setSelectionRange(existing.length,prompt.length)
+        input.oninput()
+    })
+    // Preserve the selection until the click handler has read it.
+    ask.onmousedown=e=>e.preventDefault()
+    return ask
 }

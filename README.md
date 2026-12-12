@@ -63,6 +63,17 @@ Edits autosave to ordinary UTF-8 text and Markdown files up to 8 MiB. If a diffe
 | F2 on a course in Explorer | Edit its name or period |
 | ? outside the editor | Keyboard help |
 
+### Study chat with Codex
+
+Choose **Chat** in the top bar to study beside a document. Dogear uses the [Codex CLI](https://developers.openai.com/codex/cli/) and your ChatGPT sign-in. Check `codex login status` or run `codex login` and choose ChatGPT. The CLI must be on Dogear’s PATH. Restart Dogear after installing it. Chat uses your Codex allowance and requires internet access.
+
+- Choose an open file, an item or a course. **No materials** lets you ask general questions without sharing library excerpts. Each choice has its own conversation. Switching tabs or following a citation keeps the selected source.
+- Highlight text in a registered file and click the chat icon beside its path to put the passage in an editable question. Or choose **Quiz me**, **Explain with an example** or **Summarize key ideas**. Press Enter to send and Shift+Enter for a new line.
+- Select a numbered citation to open its source. Expand **source excerpts** to check the text. A summary samples the material and can miss details, especially in long documents or scanned pages.
+- **New chat** clears the selected conversation. Dogear keeps conversations in this browser tab’s memory until you reload or close it.
+
+Sending a message shares the question, up to six previous exchanges and up to six excerpts with OpenAI. Each excerpt includes its title, location and up to 1,200 characters of text. Item and course excerpts can include private notes, submissions and feedback. Choose material you have permission to share. Dogear starts an [ephemeral Codex session](https://developers.openai.com/codex/noninteractive/) in a temporary folder with shell commands and web search disabled. Global Codex instructions can still apply. Opening the panel, searching and writing do not send messages to Codex.
+
 ### Reading and search
 
 PDF viewing uses bundled PDF.js. Searching PDFs for connections needs Poppler's `pdftotext`. Office previews need LibreOffice and Bubblewrap under `/usr/bin` with working user and network namespaces. Dogear converts a private copy in isolation. If that fails, download the original or import a PDF export. Audio and video formats depend on browser support. For replay, give a timestamped transcript the same filename stem as its recording in the same course, or link the recording explicitly. Dogear does not transcribe raw recordings or run OCR.

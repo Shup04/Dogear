@@ -11,7 +11,7 @@ import { expandPeriod } from './courses.js'
 import { initTree,renderTree,create,reveal } from './tree.js'
 import { mountGraph } from './graph.js'
 import { showContext,collection,search,openSource,suggest,preferences,shortcuts,assignmentTools } from './study-ui.js'
-import { toggleChat,updateMaterials } from './chat.js'
+import { toggleChat,updateMaterials,fileChatButton } from './chat.js'
 
 for (const b of document.querySelectorAll('[data-icon]')){
     b.prepend(icon(b.dataset.icon,17))
@@ -364,7 +364,7 @@ async function mountFile(t) {
     const label=el('span','truncate',path)
     label.title=path
     heading.append(button('Folder','Reveal in explorer',()=>{setExplorer(true);reveal(path)}),label)
-    const addActions=()=>heading.append(button('Network','Locate on graph',()=>focusGraph(t.item)),
+    const addActions=()=>heading.append(fileChatButton(t),button('Network','Locate on graph',()=>focusGraph(t.item)),
         button('GitFork','View connections',()=>showContext(t.item,true)))
     if(t.item)addActions()
     else {
